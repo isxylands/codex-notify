@@ -2,14 +2,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestRunSendsAgentTurnCompleteNotificationFromConfigFile(t *testing.T) {
@@ -49,7 +52,7 @@ func TestRunSendsAgentTurnCompleteNotificationFromConfigFile(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
-	for _, want := range []string{`"msgtype":"text"`, `"content":"Codex 任务完成`, `目录：/tmp/demo`, `线程：thread-1`, `轮次：turn-1`, `摘要：实现完成`} {
+	for _, want := range []string{`"msgtype":"text"`, `"content":"Codex 任务完成`, `项目：demo`, `摘要：实现完成`, `目录：/tmp/demo`, `线程：thread-1`, `轮次：turn-1`} {
 		if !strings.Contains(gotBody, want) {
 			t.Fatalf("request body %q does not contain %q", gotBody, want)
 		}
@@ -130,6 +133,154 @@ func TestResolveWebhookReadsConfigFileEachTime(t *testing.T) {
 	}
 }
 
+func TestResolveDingTalkConfigPrefersConfigFileSectoken(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DING_SECTOKEN", "env-secret")
+	writeConfig(t, home, "DINGTALK_WEBHOOK='https://example.invalid/hook'\nDING_SECTOKEN='file-secret'\n")
+
+	cfg, err := resolveDingTalkConfig()
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+
+	if cfg.Webhook != "https://example.invalid/hook" {
+		t.Fatalf("webhook = %q", cfg.Webhook)
+	}
+	if cfg.Secret != "file-secret" {
+		t.Fatalf("secret = %q, want file secret", cfg.Secret)
+	}
+}
+
+func TestBuildMessagePutsProjectAndSummaryBeforeMetadata(t *testing.T) {
+	got := buildMessage(CodexNotification{
+		CWD:                  "/Users/liushen/Documents/cursorDevs/trsdevops/athena_gw",
+		ThreadID:             "019dc0f8-40bb-7fd3-8952-1c4010344c5c",
+		TurnID:               "019e5918-2bb6-7ee0-bc80-fc91b7febfd7",
+		LastAssistantMessage: "已定位并解决。",
+	})
+
+	want := "Codex 任务完成\n" +
+		"项目：athena_gw\n" +
+		"摘要：已定位并解决。\n" +
+		"目录：/Users/liushen/Documents/cursorDevs/trsdevops/athena_gw\n" +
+		"线程：019dc0f8-40bb-7fd3-8952-1c4010344c5c\n" +
+		"轮次：019e5918-2bb6-7ee0-bc80-fc91b7febfd7"
+	if got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+}
+
+func TestRunSignsWebhookWhenSectokenConfigured(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	originalNow := now
+	now = func() time.Time {
+		return time.UnixMilli(1577262236757)
+	}
+	defer func() { now = originalNow }()
+
+	var gotRawQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRawQuery = r.URL.RawQuery
+		fmt.Fprint(w, `{"errcode":0}`)
+	}))
+	defer server.Close()
+	writeConfig(t, home, "DINGTALK_WEBHOOK='"+server.URL+"?access_token=token-1&timestamp=old&sign=old'\nDING_SECTOKEN='this is secret'\n")
+
+	var stderr bytes.Buffer
+	code := run([]string{"webhook-ainotify", `{"type":"agent-turn-complete"}`}, &stderr)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+
+	values, err := url.ParseQuery(gotRawQuery)
+	if err != nil {
+		t.Fatalf("parse query %q: %v", gotRawQuery, err)
+	}
+	if values.Get("access_token") != "token-1" {
+		t.Fatalf("access_token = %q", values.Get("access_token"))
+	}
+	if values.Get("timestamp") != "1577262236757" {
+		t.Fatalf("timestamp = %q", values.Get("timestamp"))
+	}
+	wantSign, err := buildDingTalkSign("1577262236757", "this is secret")
+	if err != nil {
+		t.Fatalf("build sign: %v", err)
+	}
+	if values.Get("sign") != wantSign {
+		t.Fatalf("sign = %q, want %q", values.Get("sign"), wantSign)
+	}
+}
+
+func TestRunDoesNotLeakSectokenWhenSignedWebhookFails(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"errcode":310000,"errmsg":"sign not match"}`)
+	}))
+	defer server.Close()
+	writeConfig(t, home, "DINGTALK_WEBHOOK="+server.URL+"\nDING_SECTOKEN=SEC-secret-token\n")
+
+	var stderr bytes.Buffer
+	code := run([]string{"webhook-ainotify", `{"type":"agent-turn-complete"}`}, &stderr)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	gotErr := stderr.String()
+	if strings.Contains(gotErr, "SEC-secret-token") || strings.Contains(gotErr, server.URL) {
+		t.Fatalf("stderr leaked secret: %q", gotErr)
+	}
+}
+
+func TestRunDoesNotLeakWebhookWhenNetworkRequestFails(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeConfig(t, home, "DINGTALK_WEBHOOK='http://127.0.0.1:1/robot/send?access_token=secret-token'\n")
+
+	var stderr bytes.Buffer
+	code := run([]string{"webhook-ainotify", `{"type":"agent-turn-complete"}`}, &stderr)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	gotErr := stderr.String()
+	if strings.Contains(gotErr, "secret-token") || strings.Contains(gotErr, "127.0.0.1:1") {
+		t.Fatalf("stderr leaked webhook: %q", gotErr)
+	}
+}
+
+func TestRunDoesNotLeakWebhookFromNonSuccessHTTPBody(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "failed for access_token=secret-token", http.StatusBadGateway)
+	}))
+	defer server.Close()
+	writeConfig(t, home, "DINGTALK_WEBHOOK='"+server.URL+"?access_token=secret-token'\n")
+
+	var stderr bytes.Buffer
+	code := run([]string{"webhook-ainotify", `{"type":"agent-turn-complete"}`}, &stderr)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	gotErr := stderr.String()
+	if strings.Contains(gotErr, "secret-token") || strings.Contains(gotErr, server.URL) {
+		t.Fatalf("stderr leaked webhook from response body: %q", gotErr)
+	}
+	if !strings.Contains(gotErr, "HTTP 502 Bad Gateway") {
+		t.Fatalf("stderr = %q, want HTTP status", gotErr)
+	}
+}
+
 func TestConcurrentRunsAreSafe(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -165,6 +316,33 @@ func TestConcurrentRunsAreSafe(t *testing.T) {
 	defer mu.Unlock()
 	if calls != 5 {
 		t.Fatalf("webhook calls = %d, want 5", calls)
+	}
+}
+
+func TestDingTalkTextPayloadUsesExpectedMessageContent(t *testing.T) {
+	var got struct {
+		MsgType string `json:"msgtype"`
+		Text    struct {
+			Content string `json:"content"`
+		} `json:"text"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		fmt.Fprint(w, `{"errcode":0}`)
+	}))
+	defer server.Close()
+
+	if err := sendDingTalkText(DingTalkConfig{Webhook: server.URL}, "Codex 任务完成\n项目：demo"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+
+	if got.MsgType != "text" {
+		t.Fatalf("msgtype = %q", got.MsgType)
+	}
+	if got.Text.Content != "Codex 任务完成\n项目：demo" {
+		t.Fatalf("content = %q", got.Text.Content)
 	}
 }
 

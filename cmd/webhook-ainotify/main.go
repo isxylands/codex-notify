@@ -3,12 +3,17 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +27,8 @@ var webhookKeys = []string{
 	"WEBHOOK_URL",
 }
 
+var now = time.Now
+
 type CodexNotification struct {
 	Type                 string   `json:"type"`
 	ThreadID             string   `json:"thread-id"`
@@ -34,6 +41,12 @@ type CodexNotification struct {
 type DingTalkResponse struct {
 	ErrCode int    `json:"errcode"`
 	ErrMsg  string `json:"errmsg"`
+}
+
+type DingTalkConfig struct {
+	Webhook string
+	Secret  string
+	Source  string
 }
 
 func main() {
@@ -56,43 +69,64 @@ func run(args []string, stderr io.Writer) int {
 		return 0
 	}
 
-	webhook, source, err := resolveWebhook()
+	config, err := resolveDingTalkConfig()
 	if err != nil {
 		fmt.Fprintf(stderr, "ainotify: failed to resolve webhook: %v\n", err)
 		return 0
 	}
-	if webhook == "" {
+	if config.Webhook == "" {
 		fmt.Fprintf(stderr, "ainotify: no DingTalk webhook configured; checked %s and environment variables\n", configPath)
 		return 0
 	}
 
-	if err := sendDingTalkText(webhook, buildMessage(notification)); err != nil {
-		fmt.Fprintf(stderr, "ainotify: failed to send DingTalk notification via %s: %v\n", source, err)
+	if err := sendDingTalkText(config, buildMessage(notification)); err != nil {
+		fmt.Fprintf(stderr, "ainotify: failed to send DingTalk notification via %s: %v\n", config.Source, err)
 		return 0
 	}
 
 	return 0
 }
 
-func resolveWebhook() (webhook string, source string, err error) {
+func resolveDingTalkConfig() (DingTalkConfig, error) {
 	fileValues, err := readEnvFile(configPath)
+	if err != nil {
+		return DingTalkConfig{}, err
+	}
+
+	// webhook 兼容历史键名；DING_SECTOKEN 只用于钉钉加签，不参与日志输出。
+	webhook, source := resolveValue(fileValues, webhookKeys)
+	secret, _ := resolveValue(fileValues, []string{"DING_SECTOKEN"})
+
+	return DingTalkConfig{
+		Webhook: webhook,
+		Secret:  secret,
+		Source:  source,
+	}, nil
+}
+
+func resolveWebhook() (webhook string, source string, err error) {
+	config, err := resolveDingTalkConfig()
 	if err != nil {
 		return "", "", err
 	}
+	return config.Webhook, config.Source, nil
+}
 
-	for _, key := range webhookKeys {
+func resolveValue(fileValues map[string]string, keys []string) (value string, source string) {
+	// 配置文件优先，便于用户不重启 Codex 就切换 webhook 或加签密钥。
+	for _, key := range keys {
 		if value := strings.TrimSpace(fileValues[key]); value != "" {
-			return value, configPath + ":" + key, nil
+			return value, configPath + ":" + key
 		}
 	}
 
-	for _, key := range webhookKeys {
+	for _, key := range keys {
 		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-			return value, "env:" + key, nil
+			return value, "env:" + key
 		}
 	}
 
-	return "", "", nil
+	return "", ""
 }
 
 func readEnvFile(path string) (map[string]string, error) {
@@ -182,16 +216,31 @@ func buildMessage(notification CodexNotification) string {
 	}
 
 	cwd := valueOrDash(notification.CWD)
+	project := projectName(notification.CWD)
 	threadID := valueOrDash(notification.ThreadID)
 	turnID := valueOrDash(notification.TurnID)
 
+	// 手机通知优先展示项目名和摘要，完整路径与 ID 放在后面供追踪。
 	return fmt.Sprintf(
-		"Codex 任务完成\n目录：%s\n线程：%s\n轮次：%s\n摘要：%s",
+		"Codex 任务完成\n项目：%s\n摘要：%s\n目录：%s\n线程：%s\n轮次：%s",
+		project,
+		truncateRunes(summary, 800),
 		cwd,
 		threadID,
 		turnID,
-		truncateRunes(summary, 800),
 	)
+}
+
+func projectName(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return "-"
+	}
+	base := filepath.Base(filepath.Clean(cwd))
+	if base == "." || base == string(filepath.Separator) {
+		return "-"
+	}
+	return base
 }
 
 func valueOrDash(value string) string {
@@ -210,7 +259,7 @@ func truncateRunes(s string, max int) string {
 	return string(runes[:max]) + "..."
 }
 
-func sendDingTalkText(webhook string, text string) error {
+func sendDingTalkText(config DingTalkConfig, text string) error {
 	payload := map[string]any{
 		"msgtype": "text",
 		"text": map[string]string{
@@ -226,16 +275,21 @@ func sendDingTalkText(webhook string, text string) error {
 		return err
 	}
 
+	webhook, err := signedWebhookURL(config)
+	if err != nil {
+		return errors.New("invalid DingTalk webhook URL")
+	}
+
 	client := &http.Client{Timeout: 8 * time.Second}
 	resp, err := client.Post(webhook, "application/json; charset=utf-8", bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("DingTalk request failed")
 	}
 	defer resp.Body.Close()
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("HTTP %s: %s", resp.Status, strings.TrimSpace(string(respBody)))
+		return fmt.Errorf("HTTP %s", resp.Status)
 	}
 
 	var dingtalkResp DingTalkResponse
@@ -244,4 +298,45 @@ func sendDingTalkText(webhook string, text string) error {
 	}
 
 	return nil
+}
+
+func signedWebhookURL(config DingTalkConfig) (string, error) {
+	webhook := strings.TrimSpace(config.Webhook)
+	secret := strings.TrimSpace(config.Secret)
+	if secret == "" {
+		return webhook, nil
+	}
+
+	parsed, err := url.Parse(webhook)
+	if err != nil {
+		return "", err
+	}
+
+	timestamp := strconv.FormatInt(now().UnixMilli(), 10)
+	sign, err := buildDingTalkSign(timestamp, secret)
+	if err != nil {
+		return "", err
+	}
+
+	// 钉钉加签要求 timestamp 与 sign 拼在 webhook query 中；这里用 net/url 避免破坏已有 access_token。
+	query := parsed.Query()
+	query.Set("timestamp", timestamp)
+	query.Set("sign", sign)
+	parsed.RawQuery = query.Encode()
+
+	return parsed.String(), nil
+}
+
+func buildDingTalkSign(timestamp string, secret string) (string, error) {
+	if timestamp == "" || secret == "" {
+		return "", errors.New("missing timestamp or DingTalk secret")
+	}
+
+	// 钉钉官方规则：用 timestamp + "\n" + secret 作为签名串，secret 作为 HMAC-SHA256 key。
+	stringToSign := timestamp + "\n" + secret
+	mac := hmac.New(sha256.New, []byte(secret))
+	if _, err := mac.Write([]byte(stringToSign)); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
 }

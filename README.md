@@ -6,13 +6,14 @@ Go 编写的 Codex `notify` 外部通知程序。Codex 触发 `agent-turn-comple
 
 - 只支持钉钉自定义机器人 webhook。
 - webhook 配置优先读取 `~/webhook-ainotify.env`，其次读取环境变量。
+- 支持钉钉加签机器人，密钥配置项为 `DING_SECTOKEN`。
 - 配置文件每次执行都会重新读取，修改 webhook 后不需要重新编译，也不需要重启 Codex。
 - 只处理 `type == "agent-turn-complete"`，其他事件直接忽略。
 - 程序遇到配置缺失、JSON 错误、钉钉返回错误时都会返回退出码 `0`，避免阻断 Codex 主流程。
 - 日志不会打印 webhook 地址，避免泄露 `access_token`。
 - 无第三方 Go 依赖。
 
-暂不支持飞书、钉钉加签自动计算、Markdown 富文本、本地持久日志和重试队列。
+暂不支持飞书、Markdown 富文本、本地持久日志和重试队列。
 
 ## 构建
 
@@ -51,7 +52,15 @@ chmod 600 ~/webhook-ainotify.env
 > 环境变量 WEBHOOK_URL
 ```
 
-建议钉钉机器人安全设置使用“关键词”，关键词配置为：
+如果钉钉机器人启用了“加签”，在同一个文件中增加：
+
+```bash
+DING_SECTOKEN='SECxxxxxxxxxxxxxxxx'
+```
+
+`DING_SECTOKEN` 同样支持环境变量，但配置文件优先。程序不会在 stderr 中打印 webhook 或 `DING_SECTOKEN`。
+
+如果钉钉机器人使用“关键词”，建议关键词配置为：
 
 ```text
 Codex
@@ -67,13 +76,19 @@ Codex
 ~/.codex/config.toml
 ```
 
-增加：
+如果你没有其他 `notify` 程序，可以直接增加：
 
 ```toml
 notify = ["/Users/liushen/.codex/bin/webhook-ainotify"]
 ```
 
-不要写成 `~/.codex/bin/webhook-ainotify`，因为 Codex 不一定像 shell 一样展开 `~`。
+如果本机已经有 Codex 官方内置的 `SkyComputerUseClient`，不要覆盖它，需要用 `--previous-notify` 串联本程序。例如：
+
+```toml
+notify = ["/Users/liushen/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended", "--previous-notify", "[\"/Users/liushen/.codex/bin/webhook-ainotify\"]"]
+```
+
+不要写成 `~/.codex/bin/webhook-ainotify`，因为 Codex 不一定像 shell 一样展开 `~`。`--previous-notify` 的值是一个 JSON 数组字符串，内部双引号需要按上例转义。
 
 修改 `~/.codex/config.toml` 后，建议重启 Codex App。修改 `~/webhook-ainotify.env` 后不需要重启 Codex App，因为程序每次执行都会重新读取配置文件。
 
@@ -92,7 +107,25 @@ notify = ["/Users/liushen/.codex/bin/webhook-ainotify"]
 }'
 ```
 
-预期：钉钉群收到一条文本消息，内容包含 `Codex 任务完成`、目录、线程、轮次和摘要。
+预期：钉钉群收到一条文本消息，格式如下：
+
+```text
+Codex 任务完成
+项目：demo-project
+摘要：这是一次手工测试通知。
+目录：/tmp/demo-project
+线程：test-thread
+轮次：test-turn
+```
+
+摘要最多保留前 800 个 Unicode 字符。
+
+## 风险与排查
+
+- 钉钉自定义机器人每分钟最多 20 条消息，超过后可能被限流。
+- 加签机器人要求本机时间基本准确，钉钉要求 `timestamp` 与请求调用时间误差不能超过 1 小时。
+- 如果 stderr 出现 `DingTalk errcode=310000`，通常是关键词不匹配、`timestamp` 无效、签名不匹配或 IP 白名单不匹配。
+- `~/webhook-ainotify.env` 建议使用 `chmod 600`，避免 webhook token 或 `DING_SECTOKEN` 被其他本机用户读取。
 
 ## 验证
 

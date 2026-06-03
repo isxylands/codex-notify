@@ -51,14 +51,14 @@ Codex 官方 `notify` 会把一个 JSON 通知对象作为单个命令行参数�
 优先识别：
 
 ```bash
-DINGTALK_WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=xxxx'
+DINGTALK_WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=<your-dingtalk-access-token>'
 ```
 
 兼容识别：
 
 ```bash
-DINGTALK_WEBHOOK_URL='https://oapi.dingtalk.com/robot/send?access_token=xxxx'
-WEBHOOK_URL='https://oapi.dingtalk.com/robot/send?access_token=xxxx'
+DINGTALK_WEBHOOK_URL='https://oapi.dingtalk.com/robot/send?access_token=<your-dingtalk-access-token>'
+WEBHOOK_URL='https://oapi.dingtalk.com/robot/send?access_token=<your-dingtalk-access-token>'
 ```
 
 优先级：
@@ -77,7 +77,7 @@ WEBHOOK_URL='https://oapi.dingtalk.com/robot/send?access_token=xxxx'
 如果钉钉自定义机器人开启“加签”，配置：
 
 ```bash
-DING_SECTOKEN='SECxxxxxxxxxxxxxxxx'
+DING_SECTOKEN='<your-dingtalk-signing-secret>'
 ```
 
 优先级：
@@ -108,8 +108,8 @@ DING_SECTOKEN='SECxxxxxxxxxxxxxxxx'
 示例内容：
 
 ```bash
-DINGTALK_WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=xxxx'
-DING_SECTOKEN='SECxxxxxxxxxxxxxxxx'
+DINGTALK_WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=<your-dingtalk-access-token>'
+DING_SECTOKEN='<your-dingtalk-signing-secret>'
 ```
 
 建议权限：
@@ -126,11 +126,11 @@ chmod 600 ~/webhook-ainotify.env
 
 ```text
 Codex 任务完成
-项目：athena_gw
+项目：demo-project
 摘要：【摘要前800字】
-目录：/Users/liushen/Documents/cursorDevs/trsdevops/athena_gw
-线程：019dc0f8-40bb-7fd3-8952-1c4010344c5c
-轮次：019e5918-2bb6-7ee0-bc80-fc91b7febfd7
+目录：/tmp/demo-project
+线程：example-thread-id
+轮次：example-turn-id
 ```
 
 字段规则：
@@ -181,13 +181,13 @@ chmod +x ~/.codex/bin/webhook-ainotify
 如果没有其他 `notify` 程序：
 
 ```toml
-notify = ["/Users/liushen/.codex/bin/webhook-ainotify"]
+notify = ["/Users/your-user/.codex/bin/webhook-ainotify"]
 ```
 
 如果本机已经有 Codex 官方内置 `SkyComputerUseClient`：
 
 ```toml
-notify = ["/Users/liushen/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended", "--previous-notify", "[\"/Users/liushen/.codex/bin/webhook-ainotify\"]"]
+notify = ["/Users/your-user/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended", "--previous-notify", "[\"/Users/your-user/.codex/bin/webhook-ainotify\"]"]
 ```
 
 注意：

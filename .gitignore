@@ -26,8 +26,12 @@ go.work.sum
 
 # env file
 .env
+.env.*
+*.env
+webhook-ainotify.env
 
 # Editor/IDE
 # .idea/
 # .vscode/
 .project
+.DS_Store

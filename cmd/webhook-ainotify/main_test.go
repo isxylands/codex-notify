@@ -92,7 +92,7 @@ func TestRunReturnsZeroAndDoesNotLeakWebhookWhenDingTalkFails(t *testing.T) {
 		fmt.Fprint(w, `{"errcode":310000,"errmsg":"keywords not in content"}`)
 	}))
 	defer server.Close()
-	writeConfig(t, home, "DINGTALK_WEBHOOK="+server.URL+"?access_token=secret-token\n")
+	writeConfig(t, home, "DINGTALK_WEBHOOK="+server.URL+"?access_token=dummy-access-token-for-test\n")
 
 	var stderr bytes.Buffer
 	code := run([]string{"webhook-ainotify", `{"type":"agent-turn-complete"}`}, &stderr)
@@ -104,7 +104,7 @@ func TestRunReturnsZeroAndDoesNotLeakWebhookWhenDingTalkFails(t *testing.T) {
 	if !strings.Contains(gotErr, "DingTalk errcode=310000") {
 		t.Fatalf("stderr = %q, want DingTalk errcode", gotErr)
 	}
-	if strings.Contains(gotErr, "secret-token") || strings.Contains(gotErr, server.URL) {
+	if strings.Contains(gotErr, "dummy-access-token-for-test") || strings.Contains(gotErr, server.URL) {
 		t.Fatalf("stderr leaked webhook: %q", gotErr)
 	}
 }
@@ -136,8 +136,8 @@ func TestResolveWebhookReadsConfigFileEachTime(t *testing.T) {
 func TestResolveDingTalkConfigPrefersConfigFileSectoken(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("DING_SECTOKEN", "env-secret")
-	writeConfig(t, home, "DINGTALK_WEBHOOK='https://example.invalid/hook'\nDING_SECTOKEN='file-secret'\n")
+	t.Setenv("DING_SECTOKEN", "dummy-env-signing-secret")
+	writeConfig(t, home, "DINGTALK_WEBHOOK='https://example.invalid/hook'\nDING_SECTOKEN='dummy-file-signing-secret'\n")
 
 	cfg, err := resolveDingTalkConfig()
 	if err != nil {
@@ -147,25 +147,25 @@ func TestResolveDingTalkConfigPrefersConfigFileSectoken(t *testing.T) {
 	if cfg.Webhook != "https://example.invalid/hook" {
 		t.Fatalf("webhook = %q", cfg.Webhook)
 	}
-	if cfg.Secret != "file-secret" {
+	if cfg.Secret != "dummy-file-signing-secret" {
 		t.Fatalf("secret = %q, want file secret", cfg.Secret)
 	}
 }
 
 func TestBuildMessagePutsProjectAndSummaryBeforeMetadata(t *testing.T) {
 	got := buildMessage(CodexNotification{
-		CWD:                  "/Users/liushen/Documents/cursorDevs/trsdevops/athena_gw",
-		ThreadID:             "019dc0f8-40bb-7fd3-8952-1c4010344c5c",
-		TurnID:               "019e5918-2bb6-7ee0-bc80-fc91b7febfd7",
+		CWD:                  "/tmp/demo-project",
+		ThreadID:             "example-thread-id",
+		TurnID:               "example-turn-id",
 		LastAssistantMessage: "已定位并解决。",
 	})
 
 	want := "Codex 任务完成\n" +
-		"项目：athena_gw\n" +
+		"项目：demo-project\n" +
 		"摘要：已定位并解决。\n" +
-		"目录：/Users/liushen/Documents/cursorDevs/trsdevops/athena_gw\n" +
-		"线程：019dc0f8-40bb-7fd3-8952-1c4010344c5c\n" +
-		"轮次：019e5918-2bb6-7ee0-bc80-fc91b7febfd7"
+		"目录：/tmp/demo-project\n" +
+		"线程：example-thread-id\n" +
+		"轮次：example-turn-id"
 	if got != want {
 		t.Fatalf("message = %q, want %q", got, want)
 	}
@@ -186,7 +186,7 @@ func TestRunSignsWebhookWhenSectokenConfigured(t *testing.T) {
 		fmt.Fprint(w, `{"errcode":0}`)
 	}))
 	defer server.Close()
-	writeConfig(t, home, "DINGTALK_WEBHOOK='"+server.URL+"?access_token=token-1&timestamp=old&sign=old'\nDING_SECTOKEN='this is secret'\n")
+	writeConfig(t, home, "DINGTALK_WEBHOOK='"+server.URL+"?access_token=dummy-access-token-for-test&timestamp=old&sign=old'\nDING_SECTOKEN='dummy-signing-secret-for-test'\n")
 
 	var stderr bytes.Buffer
 	code := run([]string{"webhook-ainotify", `{"type":"agent-turn-complete"}`}, &stderr)
@@ -202,13 +202,13 @@ func TestRunSignsWebhookWhenSectokenConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse query %q: %v", gotRawQuery, err)
 	}
-	if values.Get("access_token") != "token-1" {
+	if values.Get("access_token") != "dummy-access-token-for-test" {
 		t.Fatalf("access_token = %q", values.Get("access_token"))
 	}
 	if values.Get("timestamp") != "1577262236757" {
 		t.Fatalf("timestamp = %q", values.Get("timestamp"))
 	}
-	wantSign, err := buildDingTalkSign("1577262236757", "this is secret")
+	wantSign, err := buildDingTalkSign("1577262236757", "dummy-signing-secret-for-test")
 	if err != nil {
 		t.Fatalf("build sign: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestRunDoesNotLeakSectokenWhenSignedWebhookFails(t *testing.T) {
 		fmt.Fprint(w, `{"errcode":310000,"errmsg":"sign not match"}`)
 	}))
 	defer server.Close()
-	writeConfig(t, home, "DINGTALK_WEBHOOK="+server.URL+"\nDING_SECTOKEN=SEC-secret-token\n")
+	writeConfig(t, home, "DINGTALK_WEBHOOK="+server.URL+"\nDING_SECTOKEN=dummy-signing-secret-for-test\n")
 
 	var stderr bytes.Buffer
 	code := run([]string{"webhook-ainotify", `{"type":"agent-turn-complete"}`}, &stderr)
@@ -234,7 +234,7 @@ func TestRunDoesNotLeakSectokenWhenSignedWebhookFails(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
 	gotErr := stderr.String()
-	if strings.Contains(gotErr, "SEC-secret-token") || strings.Contains(gotErr, server.URL) {
+	if strings.Contains(gotErr, "dummy-signing-secret-for-test") || strings.Contains(gotErr, server.URL) {
 		t.Fatalf("stderr leaked secret: %q", gotErr)
 	}
 }
@@ -242,7 +242,7 @@ func TestRunDoesNotLeakSectokenWhenSignedWebhookFails(t *testing.T) {
 func TestRunDoesNotLeakWebhookWhenNetworkRequestFails(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	writeConfig(t, home, "DINGTALK_WEBHOOK='http://127.0.0.1:1/robot/send?access_token=secret-token'\n")
+	writeConfig(t, home, "DINGTALK_WEBHOOK='http://127.0.0.1:1/robot/send?access_token=dummy-access-token-for-test'\n")
 
 	var stderr bytes.Buffer
 	code := run([]string{"webhook-ainotify", `{"type":"agent-turn-complete"}`}, &stderr)
@@ -251,7 +251,7 @@ func TestRunDoesNotLeakWebhookWhenNetworkRequestFails(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
 	gotErr := stderr.String()
-	if strings.Contains(gotErr, "secret-token") || strings.Contains(gotErr, "127.0.0.1:1") {
+	if strings.Contains(gotErr, "dummy-access-token-for-test") || strings.Contains(gotErr, "127.0.0.1:1") {
 		t.Fatalf("stderr leaked webhook: %q", gotErr)
 	}
 }
@@ -261,10 +261,10 @@ func TestRunDoesNotLeakWebhookFromNonSuccessHTTPBody(t *testing.T) {
 	t.Setenv("HOME", home)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "failed for access_token=secret-token", http.StatusBadGateway)
+		http.Error(w, "failed for access_token=dummy-access-token-for-test", http.StatusBadGateway)
 	}))
 	defer server.Close()
-	writeConfig(t, home, "DINGTALK_WEBHOOK='"+server.URL+"?access_token=secret-token'\n")
+	writeConfig(t, home, "DINGTALK_WEBHOOK='"+server.URL+"?access_token=dummy-access-token-for-test'\n")
 
 	var stderr bytes.Buffer
 	code := run([]string{"webhook-ainotify", `{"type":"agent-turn-complete"}`}, &stderr)
@@ -273,7 +273,7 @@ func TestRunDoesNotLeakWebhookFromNonSuccessHTTPBody(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
 	gotErr := stderr.String()
-	if strings.Contains(gotErr, "secret-token") || strings.Contains(gotErr, server.URL) {
+	if strings.Contains(gotErr, "dummy-access-token-for-test") || strings.Contains(gotErr, server.URL) {
 		t.Fatalf("stderr leaked webhook from response body: %q", gotErr)
 	}
 	if !strings.Contains(gotErr, "HTTP 502 Bad Gateway") {

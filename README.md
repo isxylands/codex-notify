@@ -35,7 +35,7 @@ chmod +x ~/.codex/bin/webhook-ainotify
 
 ```bash
 cat > ~/webhook-ainotify.env <<'EOF'
-DINGTALK_WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=xxxx'
+DINGTALK_WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=<your-dingtalk-access-token>'
 EOF
 
 chmod 600 ~/webhook-ainotify.env
@@ -55,7 +55,7 @@ chmod 600 ~/webhook-ainotify.env
 如果钉钉机器人启用了“加签”，在同一个文件中增加：
 
 ```bash
-DING_SECTOKEN='SECxxxxxxxxxxxxxxxx'
+DING_SECTOKEN='<your-dingtalk-signing-secret>'
 ```
 
 `DING_SECTOKEN` 同样支持环境变量，但配置文件优先。程序不会在 stderr 中打印 webhook 或 `DING_SECTOKEN`。
@@ -79,13 +79,13 @@ Codex
 如果你没有其他 `notify` 程序，可以直接增加：
 
 ```toml
-notify = ["/Users/liushen/.codex/bin/webhook-ainotify"]
+notify = ["/Users/your-user/.codex/bin/webhook-ainotify"]
 ```
 
 如果本机已经有 Codex 官方内置的 `SkyComputerUseClient`，不要覆盖它，需要用 `--previous-notify` 串联本程序。例如：
 
 ```toml
-notify = ["/Users/liushen/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended", "--previous-notify", "[\"/Users/liushen/.codex/bin/webhook-ainotify\"]"]
+notify = ["/Users/your-user/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended", "--previous-notify", "[\"/Users/your-user/.codex/bin/webhook-ainotify\"]"]
 ```
 
 不要写成 `~/.codex/bin/webhook-ainotify`，因为 Codex 不一定像 shell 一样展开 `~`。`--previous-notify` 的值是一个 JSON 数组字符串，内部双引号需要按上例转义。

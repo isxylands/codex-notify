@@ -30,8 +30,9 @@ Codex 官方 `notify` 会把一个 JSON 通知对象作为单个命令行参数�
 8. 消息内容以 `Codex 任务完成` 开头。
 9. 通知格式优先展示手机侧最有价值的信息：项目、摘要、目录、线程、轮次。
 10. 支持钉钉加签机器人，密钥配置项统一为 `DING_SECTOKEN`。
-11. 不打印 webhook 地址或加签密钥，避免泄露 token。
-12. 无第三方 Go 依赖。
+11. 摘要最大字符数支持通过 `SUMMARY_MAX_CHARS` 配置，默认 800，取值范围 200 到 2048，越界自动校准。
+12. 不打印 webhook 地址或加签密钥，避免泄露 token。
+13. 无第三方 Go 依赖。
 
 ### 暂不实现
 
@@ -97,7 +98,28 @@ DING_SECTOKEN='<your-dingtalk-signing-secret>'
 
 实现必须使用结构化 URL 解析和 query 写入，不能用简单字符串拼接，否则容易破坏已有 `access_token` 或重复 query。
 
-### 3. 本机配置文件
+### 3. 摘要长度配置
+
+如果需要调整摘要最大字符数，配置：
+
+```bash
+SUMMARY_MAX_CHARS=800
+```
+
+优先级：
+
+```text
+~/webhook-ainotify.env 中的 SUMMARY_MAX_CHARS
+> 环境变量 SUMMARY_MAX_CHARS
+```
+
+规则：
+
+1. 未配置时使用默认值 800。
+2. 配置值低于 200 时，自动按 200 处理。
+3. 配置值高于 2048 时，自动按 2048 处理。
+
+### 4. 本机配置文件
 
 路径固定为：
 
@@ -110,6 +132,7 @@ DING_SECTOKEN='<your-dingtalk-signing-secret>'
 ```bash
 DINGTALK_WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=<your-dingtalk-access-token>'
 DING_SECTOKEN='<your-dingtalk-signing-secret>'
+SUMMARY_MAX_CHARS=800
 ```
 
 建议权限：
@@ -127,7 +150,7 @@ chmod 600 ~/webhook-ainotify.env
 ```text
 Codex 任务完成
 项目：demo-project
-摘要：【摘要前800字】
+摘要：【摘要前 N 字】
 目录：/tmp/demo-project
 线程：example-thread-id
 轮次：example-turn-id
@@ -136,7 +159,7 @@ Codex 任务完成
 字段规则：
 
 1. `项目` 从 `cwd` 的最后一级目录提取。
-2. `摘要` 使用 `last-assistant-message` 去首尾空白后前 800 个 Unicode 字符。
+2. `摘要` 使用 `last-assistant-message` 去首尾空白后前 N 个 Unicode 字符，N 由 `SUMMARY_MAX_CHARS` 决定，默认 800。
 3. `last-assistant-message` 为空时，摘要使用 `Codex 已完成本轮任务。`。
 4. `cwd`、`thread-id`、`turn-id` 为空时显示 `-`。
 
@@ -224,10 +247,11 @@ notify = ["/Users/your-user/.codex/computer-use/Codex Computer Use.app/Contents/
 4. 配置 `~/webhook-ainotify.env` 时，可以发送通知。
 5. 环境变量和配置文件都存在时，使用配置文件中的 webhook。
 6. 配置 `DING_SECTOKEN` 时，webhook 请求 URL 自动追加新的 `timestamp` 和 `sign`。
-7. 非 `agent-turn-complete` 事件不发送通知。
-8. 钉钉返回非 0 `errcode` 时，程序向 stderr 输出错误，但不影响 Codex 主流程。
-9. 修改 `~/webhook-ainotify.env` 后，不需要重新编译程序。
-10. 修改 `~/.codex/config.toml` 后，重启 Codex App 再验证。
+7. 配置 `SUMMARY_MAX_CHARS` 时，摘要按配置值截断；未配置默认 800；低于 200 或高于 2048 时自动校准到边界值。
+8. 非 `agent-turn-complete` 事件不发送通知。
+9. 钉钉返回非 0 `errcode` 时，程序向 stderr 输出错误，但不影响 Codex 主流程。
+10. 修改 `~/webhook-ainotify.env` 后，不需要重新编译程序。
+11. 修改 `~/.codex/config.toml` 后，重启 Codex App 再验证。
 
 ---
 

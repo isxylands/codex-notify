@@ -152,13 +152,104 @@ func TestResolveDingTalkConfigPrefersConfigFileSectoken(t *testing.T) {
 	}
 }
 
+func TestResolveDingTalkConfigUsesDefaultSummaryMaxChars(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	cfg, err := resolveDingTalkConfig()
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+
+	if cfg.SummaryMaxChars != defaultSummaryMaxChars {
+		t.Fatalf("summary max chars = %d, want %d", cfg.SummaryMaxChars, defaultSummaryMaxChars)
+	}
+}
+
+func TestResolveDingTalkConfigPrefersConfigFileSummaryMaxChars(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SUMMARY_MAX_CHARS", "1200")
+	writeConfig(t, home, "SUMMARY_MAX_CHARS=600\n")
+
+	cfg, err := resolveDingTalkConfig()
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+
+	if cfg.SummaryMaxChars != 600 {
+		t.Fatalf("summary max chars = %d, want 600", cfg.SummaryMaxChars)
+	}
+}
+
+func TestResolveDingTalkConfigClampsSummaryMaxChars(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{name: "below min", raw: "199", want: minSummaryMaxChars},
+		{name: "above max", raw: "2049", want: maxSummaryMaxChars},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			writeConfig(t, home, "SUMMARY_MAX_CHARS="+tt.raw+"\n")
+
+			cfg, err := resolveDingTalkConfig()
+			if err != nil {
+				t.Fatalf("resolve config: %v", err)
+			}
+
+			if cfg.SummaryMaxChars != tt.want {
+				t.Fatalf("summary max chars = %d, want %d", cfg.SummaryMaxChars, tt.want)
+			}
+		})
+	}
+}
+
+func TestRunUsesConfiguredSummaryMaxChars(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	var gotBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := new(bytes.Buffer)
+		_, _ = body.ReadFrom(r.Body)
+		gotBody = body.String()
+		fmt.Fprint(w, `{"errcode":0}`)
+	}))
+	defer server.Close()
+	writeConfig(t, home, "DINGTALK_WEBHOOK='"+server.URL+"'\nSUMMARY_MAX_CHARS=200\n")
+
+	summary := strings.Repeat("a", 201)
+	var stderr bytes.Buffer
+	code := run([]string{"webhook-ainotify", fmt.Sprintf(`{
+		"type":"agent-turn-complete",
+		"cwd":"/tmp/demo-project",
+		"last-assistant-message":%q
+	}`, summary)}, &stderr)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	if want := "摘要：" + strings.Repeat("a", 200) + "..."; !strings.Contains(gotBody, want) {
+		t.Fatalf("request body %q does not contain truncated summary %q", gotBody, want)
+	}
+}
+
 func TestBuildMessagePutsProjectAndSummaryBeforeMetadata(t *testing.T) {
 	got := buildMessage(CodexNotification{
 		CWD:                  "/tmp/demo-project",
 		ThreadID:             "example-thread-id",
 		TurnID:               "example-turn-id",
 		LastAssistantMessage: "已定位并解决。",
-	})
+	}, defaultSummaryMaxChars)
 
 	want := "Codex 任务完成\n" +
 		"项目：demo-project\n" +

@@ -7,6 +7,7 @@ Go 编写的 Codex `notify` 外部通知程序。Codex 触发 `agent-turn-comple
 - 只支持钉钉自定义机器人 webhook。
 - webhook 配置优先读取 `~/webhook-ainotify.env`，其次读取环境变量。
 - 支持钉钉加签机器人，密钥配置项为 `DING_SECTOKEN`。
+- 摘要最大字符数可通过 `SUMMARY_MAX_CHARS` 配置，默认 800，取值范围 200 到 2048，越界会自动校准。
 - 配置文件每次执行都会重新读取，修改 webhook 后不需要重新编译，也不需要重启 Codex。
 - 只处理 `type == "agent-turn-complete"`，其他事件直接忽略。
 - 程序遇到配置缺失、JSON 错误、钉钉返回错误时都会返回退出码 `0`，避免阻断 Codex 主流程。
@@ -59,6 +60,14 @@ DING_SECTOKEN='<your-dingtalk-signing-secret>'
 ```
 
 `DING_SECTOKEN` 同样支持环境变量，但配置文件优先。程序不会在 stderr 中打印 webhook 或 `DING_SECTOKEN`。
+
+如果需要调整摘要最大字符数，在同一个文件中增加：
+
+```bash
+SUMMARY_MAX_CHARS=800
+```
+
+`SUMMARY_MAX_CHARS` 同样支持环境变量，但配置文件优先。未配置时默认 800；低于 200 时自动按 200 处理，高于 2048 时自动按 2048 处理。
 
 如果钉钉机器人使用“关键词”，建议关键词配置为：
 
@@ -118,7 +127,7 @@ Codex 任务完成
 轮次：test-turn
 ```
 
-摘要最多保留前 800 个 Unicode 字符。
+摘要默认最多保留前 800 个 Unicode 字符，可通过 `SUMMARY_MAX_CHARS` 调整。
 
 ## 风险与排查
 

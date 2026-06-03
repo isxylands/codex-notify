@@ -19,7 +19,12 @@ import (
 	"time"
 )
 
-const configPath = "~/webhook-ainotify.env"
+const (
+	configPath             = "~/webhook-ainotify.env"
+	defaultSummaryMaxChars = 800
+	minSummaryMaxChars     = 200
+	maxSummaryMaxChars     = 2048
+)
 
 var webhookKeys = []string{
 	"DINGTALK_WEBHOOK",
@@ -44,9 +49,10 @@ type DingTalkResponse struct {
 }
 
 type DingTalkConfig struct {
-	Webhook string
-	Secret  string
-	Source  string
+	Webhook         string
+	Secret          string
+	Source          string
+	SummaryMaxChars int
 }
 
 func main() {
@@ -79,7 +85,7 @@ func run(args []string, stderr io.Writer) int {
 		return 0
 	}
 
-	if err := sendDingTalkText(config, buildMessage(notification)); err != nil {
+	if err := sendDingTalkText(config, buildMessage(notification, config.SummaryMaxChars)); err != nil {
 		fmt.Fprintf(stderr, "ainotify: failed to send DingTalk notification via %s: %v\n", config.Source, err)
 		return 0
 	}
@@ -96,11 +102,13 @@ func resolveDingTalkConfig() (DingTalkConfig, error) {
 	// webhook 兼容历史键名；DING_SECTOKEN 只用于钉钉加签，不参与日志输出。
 	webhook, source := resolveValue(fileValues, webhookKeys)
 	secret, _ := resolveValue(fileValues, []string{"DING_SECTOKEN"})
+	summaryMaxChars := resolveSummaryMaxChars(fileValues)
 
 	return DingTalkConfig{
-		Webhook: webhook,
-		Secret:  secret,
-		Source:  source,
+		Webhook:         webhook,
+		Secret:          secret,
+		Source:          source,
+		SummaryMaxChars: summaryMaxChars,
 	}, nil
 }
 
@@ -127,6 +135,29 @@ func resolveValue(fileValues map[string]string, keys []string) (value string, so
 	}
 
 	return "", ""
+}
+
+func resolveSummaryMaxChars(fileValues map[string]string) int {
+	raw, _ := resolveValue(fileValues, []string{"SUMMARY_MAX_CHARS"})
+	if raw == "" {
+		return defaultSummaryMaxChars
+	}
+
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return defaultSummaryMaxChars
+	}
+	return clampSummaryMaxChars(value)
+}
+
+func clampSummaryMaxChars(value int) int {
+	if value < minSummaryMaxChars {
+		return minSummaryMaxChars
+	}
+	if value > maxSummaryMaxChars {
+		return maxSummaryMaxChars
+	}
+	return value
 }
 
 func readEnvFile(path string) (map[string]string, error) {
@@ -209,7 +240,7 @@ func unquoteEnvValue(value string) string {
 	return value
 }
 
-func buildMessage(notification CodexNotification) string {
+func buildMessage(notification CodexNotification, summaryMaxChars int) string {
 	summary := strings.TrimSpace(notification.LastAssistantMessage)
 	if summary == "" {
 		summary = "Codex 已完成本轮任务。"
@@ -224,7 +255,7 @@ func buildMessage(notification CodexNotification) string {
 	return fmt.Sprintf(
 		"Codex 任务完成\n项目：%s\n摘要：%s\n目录：%s\n线程：%s\n轮次：%s",
 		project,
-		truncateRunes(summary, 800),
+		truncateRunes(summary, clampSummaryMaxChars(summaryMaxChars)),
 		cwd,
 		threadID,
 		turnID,

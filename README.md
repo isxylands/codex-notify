@@ -22,6 +22,32 @@
 
 ## 构建
 
+一键构建当前平台，产物默认输出到 `dist/`：
+
+```bash
+scripts/build.sh
+```
+
+按需构建指定平台，多个目标可一次传入：
+
+```bash
+scripts/build.sh darwin/arm64 linux/amd64
+```
+
+构建常用桌面/服务器目标：
+
+```bash
+scripts/build.sh all
+```
+
+脚本会使用 `CGO_ENABLED=0` 构建静态可执行程序。输出目录可通过 `DIST_DIR` 覆盖：
+
+```bash
+DIST_DIR=/tmp/codex-notify-dist scripts/build.sh linux/amd64
+```
+
+也可以直接使用 Go 构建：
+
 ```bash
 go build ./cmd/webhook-ainotify
 ```
@@ -83,13 +109,43 @@ Codex
 
 ## 配置 Codex
 
-编辑用户级配置文件：
+推荐使用程序自动配置 Codex：
+
+```bash
+~/.codex/bin/webhook-ainotify --config
+```
+
+自动配置会读写用户级配置文件：
 
 ```bash
 ~/.codex/config.toml
 ```
 
-如果你没有其他 `notify` 程序，可以直接增加：
+写入前会先备份已有配置文件，备份文件名带时间戳，例如：
+
+```text
+~/.codex/config.toml.20260604-101112.bak
+```
+
+自动配置会按当前配置状态处理：
+
+- 没有 `config.toml`：创建文件并写入本程序的 `notify` 配置。
+- 已有 `config.toml` 但没有 `notify`：追加本程序的 `notify` 配置，并备份原文件。
+- 已经配置成本程序：不重复写入，也不生成备份。
+- 已有 Codex 官方内置 `SkyComputerUseClient`：自动通过 `--previous-notify` 串联本程序，并备份原文件。
+- 已有未知 `notify`：拒绝覆盖，提示手工处理，避免破坏现有通知链路。
+
+如果需要指定 Codex 配置文件或通知程序路径，可使用：
+
+```bash
+~/.codex/bin/webhook-ainotify --config \
+  --codex-config ~/.codex/config.toml \
+  --notify-bin ~/.codex/bin/webhook-ainotify
+```
+
+修改 `~/.codex/config.toml` 后，建议重启 Codex App。修改 `~/webhook-ainotify.env` 后不需要重启 Codex App，因为程序每次执行都会重新读取配置文件。
+
+手工配置时，如果你没有其他 `notify` 程序，可以直接增加：
 
 ```toml
 notify = ["/Users/your-user/.codex/bin/webhook-ainotify"]
@@ -102,8 +158,6 @@ notify = ["/Users/your-user/.codex/computer-use/Codex Computer Use.app/Contents/
 ```
 
 不要写成 `~/.codex/bin/webhook-ainotify`，因为 Codex 不一定像 shell 一样展开 `~`。`--previous-notify` 的值是一个 JSON 数组字符串，内部双引号需要按上例转义。
-
-修改 `~/.codex/config.toml` 后，建议重启 Codex App。修改 `~/webhook-ainotify.env` 后不需要重启 Codex App，因为程序每次执行都会重新读取配置文件。
 
 ## 手工测试
 

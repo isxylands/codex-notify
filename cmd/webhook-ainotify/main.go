@@ -21,6 +21,7 @@ import (
 
 const (
 	configPath             = "~/webhook-ainotify.env"
+	defaultCodexConfigPath = "~/.codex/config.toml"
 	defaultSummaryMaxChars = 800
 	minSummaryMaxChars     = 200
 	maxSummaryMaxChars     = 2048
@@ -55,6 +56,11 @@ type DingTalkConfig struct {
 	SummaryMaxChars int
 }
 
+type CodexConfigOptions struct {
+	ConfigPath string
+	NotifyBin  string
+}
+
 func main() {
 	os.Exit(run(os.Args, os.Stderr))
 }
@@ -63,6 +69,10 @@ func run(args []string, stderr io.Writer) int {
 	if len(args) < 2 {
 		fmt.Fprintln(stderr, "ainotify: missing Codex notification JSON argument")
 		return 0
+	}
+
+	if args[1] == "--config" {
+		return runCodexConfig(args[2:], stderr)
 	}
 
 	var notification CodexNotification
@@ -91,6 +101,375 @@ func run(args []string, stderr io.Writer) int {
 	}
 
 	return 0
+}
+
+func runCodexConfig(args []string, stderr io.Writer) int {
+	options, err := parseCodexConfigOptions(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "ainotify: %v\n", err)
+		return 1
+	}
+
+	changed, backupPath, err := configureCodexNotify(options)
+	if err != nil {
+		fmt.Fprintf(stderr, "ainotify: failed to configure Codex notify: %v\n", err)
+		return 1
+	}
+	if changed {
+		if backupPath != "" {
+			fmt.Fprintf(stderr, "ainotify: updated %s; backup saved to %s\n", options.ConfigPath, backupPath)
+		} else {
+			fmt.Fprintf(stderr, "ainotify: created %s\n", options.ConfigPath)
+		}
+	} else {
+		fmt.Fprintf(stderr, "ainotify: Codex notify already configured in %s\n", options.ConfigPath)
+	}
+
+	return 0
+}
+
+func parseCodexConfigOptions(args []string) (CodexConfigOptions, error) {
+	notifyBin, err := defaultNotifyBinPath()
+	if err != nil {
+		return CodexConfigOptions{}, err
+	}
+
+	options := CodexConfigOptions{
+		ConfigPath: defaultCodexConfigPath,
+		NotifyBin:  notifyBin,
+	}
+
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--codex-config":
+			i++
+			if i >= len(args) || strings.TrimSpace(args[i]) == "" {
+				return CodexConfigOptions{}, errors.New("--codex-config requires a path")
+			}
+			options.ConfigPath = args[i]
+		case "--notify-bin":
+			i++
+			if i >= len(args) || strings.TrimSpace(args[i]) == "" {
+				return CodexConfigOptions{}, errors.New("--notify-bin requires a path")
+			}
+			options.NotifyBin = args[i]
+		default:
+			return CodexConfigOptions{}, fmt.Errorf("unknown --config option %q", args[i])
+		}
+	}
+
+	expandedConfigPath, err := expandHome(options.ConfigPath)
+	if err != nil {
+		return CodexConfigOptions{}, err
+	}
+	options.ConfigPath = expandedConfigPath
+
+	expandedNotifyBin, err := expandHome(options.NotifyBin)
+	if err != nil {
+		return CodexConfigOptions{}, err
+	}
+	if !filepath.IsAbs(expandedNotifyBin) {
+		expandedNotifyBin, err = filepath.Abs(expandedNotifyBin)
+		if err != nil {
+			return CodexConfigOptions{}, err
+		}
+	}
+	options.NotifyBin = filepath.Clean(expandedNotifyBin)
+
+	return options, nil
+}
+
+func defaultNotifyBinPath() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return executable, nil
+}
+
+func configureCodexNotify(options CodexConfigOptions) (changed bool, backupPath string, err error) {
+	content, mode, existed, err := readOptionalFile(options.ConfigPath)
+	if err != nil {
+		return false, "", err
+	}
+
+	updated, changed, err := updateCodexNotifyConfig(content, options.NotifyBin)
+	if err != nil {
+		return false, "", err
+	}
+	if !changed {
+		return false, "", nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(options.ConfigPath), 0o700); err != nil {
+		return false, "", err
+	}
+
+	if existed {
+		backupPath, err = backupFile(options.ConfigPath, content)
+		if err != nil {
+			return false, "", err
+		}
+	} else {
+		mode = 0o600
+	}
+
+	if err := os.WriteFile(options.ConfigPath, []byte(updated), mode); err != nil {
+		return false, "", err
+	}
+
+	return true, backupPath, nil
+}
+
+func readOptionalFile(path string) (content string, mode os.FileMode, existed bool, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", 0o600, false, nil
+		}
+		return "", 0, false, err
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", 0, false, err
+	}
+
+	return string(data), info.Mode().Perm(), true, nil
+}
+
+func backupFile(path string, content string) (string, error) {
+	backupPath := path + "." + now().Format("20060102-150405") + ".bak"
+	for i := 1; ; i++ {
+		if _, err := os.Stat(backupPath); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		backupPath = fmt.Sprintf("%s.%s.%d.bak", path, now().Format("20060102-150405"), i)
+	}
+	if err := os.WriteFile(backupPath, []byte(content), 0o600); err != nil {
+		return "", err
+	}
+	return backupPath, nil
+}
+
+func updateCodexNotifyConfig(content string, notifyBin string) (string, bool, error) {
+	lines := strings.SplitAfter(content, "\n")
+	if content == "" {
+		lines = nil
+	}
+
+	notifyLineIndex := -1
+	notifyLine := ""
+	for i, line := range lines {
+		if isNotifyAssignment(line) {
+			if notifyLineIndex >= 0 {
+				return "", false, errors.New("multiple notify entries found")
+			}
+			notifyLineIndex = i
+			notifyLine = line
+		}
+	}
+
+	newNotifyLine := encodeNotifyLine([]string{notifyBin})
+	if notifyLineIndex < 0 {
+		updated := content
+		if updated != "" && !strings.HasSuffix(updated, "\n") {
+			updated += "\n"
+		}
+		updated += newNotifyLine + "\n"
+		return updated, true, nil
+	}
+
+	values, err := parseNotifyLine(notifyLine)
+	if err != nil {
+		return "", false, err
+	}
+
+	updatedValues, changed, err := updateNotifyValues(values, notifyBin)
+	if err != nil {
+		return "", false, err
+	}
+	if !changed {
+		return content, false, nil
+	}
+
+	lineEnding := ""
+	if strings.HasSuffix(notifyLine, "\n") {
+		lineEnding = "\n"
+	}
+	lines[notifyLineIndex] = encodeNotifyLine(updatedValues) + lineEnding
+	return strings.Join(lines, ""), true, nil
+}
+
+func isNotifyAssignment(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return false
+	}
+	if !strings.HasPrefix(trimmed, "notify") {
+		return false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "notify"))
+	return strings.HasPrefix(rest, "=")
+}
+
+func parseNotifyLine(line string) ([]string, error) {
+	_, rawValue, ok := strings.Cut(line, "=")
+	if !ok {
+		return nil, errors.New("invalid notify entry")
+	}
+	return parseTomlStringArray(strings.TrimSpace(rawValue))
+}
+
+func updateNotifyValues(values []string, notifyBin string) ([]string, bool, error) {
+	if len(values) == 1 && samePath(values[0], notifyBin) {
+		return values, false, nil
+	}
+
+	if len(values) > 0 && isSkyComputerUseClient(values[0]) {
+		previousIndex := findArg(values, "--previous-notify")
+		if previousIndex >= 0 {
+			if previousIndex+1 >= len(values) {
+				return nil, false, errors.New("SkyComputerUseClient --previous-notify has no value")
+			}
+
+			previousNotify, err := parsePreviousNotify(values[previousIndex+1])
+			if err != nil {
+				return nil, false, err
+			}
+			if containsPath(previousNotify, notifyBin) {
+				return values, false, nil
+			}
+
+			previousNotify = append(previousNotify, notifyBin)
+			values[previousIndex+1] = encodePreviousNotify(previousNotify)
+			return values, true, nil
+		}
+
+		values = append(values, "--previous-notify", encodePreviousNotify([]string{notifyBin}))
+		return values, true, nil
+	}
+
+	return nil, false, errors.New("unsupported existing notify; refuse to overwrite it automatically")
+}
+
+func parseTomlStringArray(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if strings.HasSuffix(raw, "\n") {
+		raw = strings.TrimSpace(raw)
+	}
+	if !strings.HasPrefix(raw, "[") || !strings.HasSuffix(raw, "]") {
+		return nil, errors.New("notify must be a single-line TOML string array")
+	}
+
+	var values []string
+	i := 1
+	for {
+		i = skipSpaces(raw, i)
+		if i >= len(raw) {
+			return nil, errors.New("unterminated notify array")
+		}
+		if raw[i] == ']' {
+			return values, nil
+		}
+		if raw[i] != '"' {
+			return nil, errors.New("notify array must contain quoted strings")
+		}
+
+		start := i
+		i++
+		escaped := false
+		for ; i < len(raw); i++ {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if raw[i] == '\\' {
+				escaped = true
+				continue
+			}
+			if raw[i] == '"' {
+				break
+			}
+		}
+		if i >= len(raw) {
+			return nil, errors.New("unterminated notify string")
+		}
+
+		value, err := strconv.Unquote(raw[start : i+1])
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+		i++
+
+		i = skipSpaces(raw, i)
+		if i >= len(raw) {
+			return nil, errors.New("unterminated notify array")
+		}
+		if raw[i] == ',' {
+			i++
+			continue
+		}
+		if raw[i] == ']' {
+			return values, nil
+		}
+		return nil, errors.New("invalid notify array separator")
+	}
+}
+
+func skipSpaces(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+func encodeNotifyLine(values []string) string {
+	quoted := make([]string, 0, len(values))
+	for _, value := range values {
+		quoted = append(quoted, strconv.Quote(value))
+	}
+	return "notify = [" + strings.Join(quoted, ", ") + "]"
+}
+
+func parsePreviousNotify(raw string) ([]string, error) {
+	var values []string
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		return nil, fmt.Errorf("invalid SkyComputerUseClient --previous-notify JSON: %w", err)
+	}
+	return values, nil
+}
+
+func encodePreviousNotify(values []string) string {
+	body, _ := json.Marshal(values)
+	return string(body)
+}
+
+func findArg(values []string, needle string) int {
+	for i, value := range values {
+		if value == needle {
+			return i
+		}
+	}
+	return -1
+}
+
+func containsPath(values []string, path string) bool {
+	for _, value := range values {
+		if samePath(value, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func samePath(a string, b string) bool {
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+func isSkyComputerUseClient(path string) bool {
+	return strings.Contains(filepath.Base(path), "SkyComputerUseClient")
 }
 
 func resolveDingTalkConfig() (DingTalkConfig, error) {

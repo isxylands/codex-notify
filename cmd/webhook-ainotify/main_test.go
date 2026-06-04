@@ -437,6 +437,115 @@ func TestDingTalkTextPayloadUsesExpectedMessageContent(t *testing.T) {
 	}
 }
 
+func TestRunConfigAppendsNotifyAndBacksUpExistingConfig(t *testing.T) {
+	originalNow := now
+	now = func() time.Time {
+		return time.Date(2026, 6, 4, 10, 11, 12, 0, time.Local)
+	}
+	defer func() { now = originalNow }()
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	original := "model = \"gpt-5\"\n"
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	code := run([]string{"webhook-ainotify", "--config", "--codex-config", configPath, "--notify-bin", "/tmp/webhook-ainotify"}, &stderr)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if want := "notify = [\"/tmp/webhook-ainotify\"]"; !strings.Contains(string(content), want) {
+		t.Fatalf("config = %q, want %q", string(content), want)
+	}
+	backupPath := configPath + ".20260604-101112.bak"
+	backup, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if string(backup) != original {
+		t.Fatalf("backup = %q, want original %q", string(backup), original)
+	}
+}
+
+func TestRunConfigChainsSkyComputerUseClient(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	original := `notify = ["/Users/me/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended"]` + "\n"
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	code := run([]string{"webhook-ainotify", "--config", "--codex-config", configPath, "--notify-bin", "/tmp/webhook-ainotify"}, &stderr)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	want := `notify = ["/Users/me/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended", "--previous-notify", "[\"/tmp/webhook-ainotify\"]"]`
+	if strings.TrimSpace(string(content)) != want {
+		t.Fatalf("config = %q, want %q", strings.TrimSpace(string(content)), want)
+	}
+}
+
+func TestRunConfigKeepsExistingPreviousNotifyWhenAlreadyConfigured(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	original := `notify = ["/Users/me/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended", "--previous-notify", "[\"/tmp/webhook-ainotify\"]"]` + "\n"
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	code := run([]string{"webhook-ainotify", "--config", "--codex-config", configPath, "--notify-bin", "/tmp/webhook-ainotify"}, &stderr)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if string(content) != original {
+		t.Fatalf("config changed: %q", string(content))
+	}
+	if backups, err := filepath.Glob(configPath + ".*.bak"); err != nil || len(backups) != 0 {
+		t.Fatalf("backups = %v, err = %v; want none", backups, err)
+	}
+}
+
+func TestRunConfigRefusesUnknownExistingNotify(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	original := "notify = [\"/tmp/other-notify\"]\n"
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	code := run([]string{"webhook-ainotify", "--config", "--codex-config", configPath, "--notify-bin", "/tmp/webhook-ainotify"}, &stderr)
+
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "unsupported existing notify") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if string(content) != original {
+		t.Fatalf("config changed: %q", string(content))
+	}
+}
+
 func writeConfig(t *testing.T, home string, content string) {
 	t.Helper()
 	path := filepath.Join(home, "webhook-ainotify.env")

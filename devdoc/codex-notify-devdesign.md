@@ -31,8 +31,10 @@ Codex 官方 `notify` 会把一个 JSON 通知对象作为单个命令行参数�
 9. 通知格式优先展示手机侧最有价值的信息：项目、摘要、目录、线程、轮次。
 10. 支持钉钉加签机器人，密钥配置项统一为 `DING_SECTOKEN`。
 11. 摘要最大字符数支持通过 `SUMMARY_MAX_CHARS` 配置，默认 800，取值范围 200 到 2048，越界自动校准。
-12. 不打印 webhook 地址或加签密钥，避免泄露 token。
-13. 无第三方 Go 依赖。
+12. 支持 `--config` 自动配置 Codex `~/.codex/config.toml`，写入前备份原文件。
+13. 提供 `scripts/build.sh` 一键构建脚本，支持按需构建一个或多个平台的静态可执行程序，默认输出到 `dist/`。
+14. 不打印 webhook 地址或加签密钥，避免泄露 token。
+15. 无第三方 Go 依赖。
 
 ### 暂不实现
 
@@ -173,6 +175,8 @@ Codex 任务完成
 codex-dingtalk-notify/
 ├── go.mod
 ├── README.md
+├── scripts/
+│   └── build.sh
 ├── devdoc/
 │   └── codex-notify-devdesign.md
 └── cmd/
@@ -185,6 +189,33 @@ codex-dingtalk-notify/
 
 ## 六、构建与安装
 
+一键构建当前平台：
+
+```bash
+scripts/build.sh
+```
+
+构建多个指定平台：
+
+```bash
+scripts/build.sh darwin/arm64 linux/amd64
+```
+
+构建常用平台集合：
+
+```bash
+scripts/build.sh all
+```
+
+构建脚本要求：
+
+1. 默认输出到 `dist/`。
+2. `dist/` 必须加入 `.gitignore`。
+3. 使用 `CGO_ENABLED=0` 构建静态可执行程序。
+4. 支持 `DIST_DIR` 环境变量覆盖输出目录。
+
+安装到本机 Codex bin：
+
 ```bash
 mkdir -p ~/.codex/bin
 go build -o ~/.codex/bin/webhook-ainotify ./cmd/webhook-ainotify
@@ -195,11 +226,41 @@ chmod +x ~/.codex/bin/webhook-ainotify
 
 ## 七、配置 Codex App
 
-编辑用户级配置：
+推荐使用程序自动配置：
+
+```bash
+~/.codex/bin/webhook-ainotify --config
+```
+
+默认读写用户级配置：
 
 ```bash
 ~/.codex/config.toml
 ```
+
+自动配置规则：
+
+1. 没有 `config.toml`：创建文件并写入 `notify = ["/path/to/webhook-ainotify"]`。
+2. 已有 `config.toml` 但没有 `notify`：追加本程序的 `notify` 配置。
+3. 已经配置成本程序：保持不变，不生成备份。
+4. 已有 Codex 官方内置 `SkyComputerUseClient`：自动追加 `--previous-notify`，其值为本程序 notify 数组的 JSON 字符串。
+5. 已有未知 `notify`：拒绝覆盖，提示手工处理，避免破坏现有通知链路。
+
+写入前必须把原配置备份为：
+
+```text
+~/.codex/config.toml.YYYYMMDD-HHMMSS.bak
+```
+
+`--config` 支持测试和特殊路径参数：
+
+```bash
+webhook-ainotify --config \
+  --codex-config ~/.codex/config.toml \
+  --notify-bin ~/.codex/bin/webhook-ainotify
+```
+
+手工配置参考如下。
 
 如果没有其他 `notify` 程序：
 
@@ -243,25 +304,28 @@ notify = ["/Users/your-user/.codex/computer-use/Codex Computer Use.app/Contents/
 
 1. `go test -count=1 ./...` 成功。
 2. `go build -o /tmp/webhook-ainotify ./cmd/webhook-ainotify` 成功。
-3. 未配置 webhook 时，程序不崩溃，不打印 token，退出码为 0。
-4. 配置 `~/webhook-ainotify.env` 时，可以发送通知。
-5. 环境变量和配置文件都存在时，使用配置文件中的 webhook。
-6. 配置 `DING_SECTOKEN` 时，webhook 请求 URL 自动追加新的 `timestamp` 和 `sign`。
-7. 配置 `SUMMARY_MAX_CHARS` 时，摘要按配置值截断；未配置默认 800；低于 200 或高于 2048 时自动校准到边界值。
-8. 非 `agent-turn-complete` 事件不发送通知。
-9. 钉钉返回非 0 `errcode` 时，程序向 stderr 输出错误，但不影响 Codex 主流程。
-10. 修改 `~/webhook-ainotify.env` 后，不需要重新编译程序。
-11. 修改 `~/.codex/config.toml` 后，重启 Codex App 再验证。
+3. `scripts/build.sh current` 成功，并在 `dist/` 生成当前平台二进制。
+4. 未配置 webhook 时，程序不崩溃，不打印 token，退出码为 0。
+5. 配置 `~/webhook-ainotify.env` 时，可以发送通知。
+6. 环境变量和配置文件都存在时，使用配置文件中的 webhook。
+7. 配置 `DING_SECTOKEN` 时，webhook 请求 URL 自动追加新的 `timestamp` 和 `sign`。
+8. 配置 `SUMMARY_MAX_CHARS` 时，摘要按配置值截断；未配置默认 800；低于 200 或高于 2048 时自动校准到边界值。
+9. `--config` 对无 notify、直接 notify、SkyComputerUseClient、未知 notify 场景均有测试覆盖。
+10. 非 `agent-turn-complete` 事件不发送通知。
+11. 钉钉返回非 0 `errcode` 时，程序向 stderr 输出错误，但不影响 Codex 主流程。
+12. 修改 `~/webhook-ainotify.env` 后，不需要重新编译程序。
+13. 修改 `~/.codex/config.toml` 后，重启 Codex App 再验证。
 
 ---
 
 ## 十、风险与防护
 
 1. **配置覆盖风险**：已有 `SkyComputerUseClient` 时必须使用 `--previous-notify`，不能直接覆盖为单独的 `webhook-ainotify`。
-2. **密钥泄露风险**：stderr 只允许输出配置来源键名和错误原因，不能输出 webhook URL、`access_token` 或 `DING_SECTOKEN`。
-3. **加签失败风险**：本机时间不准会导致 `timestamp` 无效；钉钉要求时间误差不能超过 1 小时。
-4. **限流风险**：钉钉自定义机器人每分钟最多 20 条消息，超过后可能被限流 10 分钟。
-5. **兼容性风险**：程序不依赖第三方 Go 包，减少构建和分发风险。
+2. **自动配置风险**：`--config` 写入前必须备份；未知 notify 必须拒绝覆盖，避免破坏其他通知程序。
+3. **密钥泄露风险**：stderr 只允许输出配置来源键名和错误原因，不能输出 webhook URL、`access_token` 或 `DING_SECTOKEN`。
+4. **加签失败风险**：本机时间不准会导致 `timestamp` 无效；钉钉要求时间误差不能超过 1 小时。
+5. **限流风险**：钉钉自定义机器人每分钟最多 20 条消息，超过后可能被限流 10 分钟。
+6. **兼容性风险**：程序不依赖第三方 Go 包，减少构建和分发风险。
 
 [1]: https://developers.openai.com/codex/app/settings "Settings – Codex app | OpenAI Developers"
 [2]: https://developers.openai.com/codex/config-advanced "Advanced Configuration – Codex | OpenAI Developers"

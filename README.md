@@ -1,10 +1,14 @@
 # codex-notify
 
-Go 编写的 Codex `notify` 外部通知程序。Codex 触发 `agent-turn-complete` 事件后，本程序读取 Codex 传入的 JSON 参数，并向钉钉自定义机器人 webhook 发送一条 `text` 消息。
+让 Codex 完成任务时主动告诉你。
+
+用 Codex 工作时（不限于编码），一轮任务可能跑半小时、一小时，甚至更久（目前我让它跑的最长的一次编码，用了十几个小时）。我们不应该一直盯着屏幕，或是反复拿手机确认它有没有搞定，应该让它完成的时候通知我们。`codex-notify` 就是让它做这件事：当 Codex 本轮任务完成后，把“完成了、在哪个项目、结果摘要是什么”主动推送到钉钉，让你可以放心离开，等通知回来。
+
+这是一个 Go 编写的 Codex `notify` 外部通知程序。Codex 触发 `agent-turn-complete` 事件后，本程序读取 Codex 传入的 JSON 参数，并向钉钉自定义机器人 webhook 发送一条 `text` 消息。
 
 ## 功能边界
 
-- 只支持钉钉自定义机器人 webhook。
+- 目前只支持钉钉自定义机器人 webhook。（其他渠道的通知可按需自行Vibe Coding）
 - webhook 配置优先读取 `~/webhook-ainotify.env`，其次读取环境变量。
 - 支持钉钉加签机器人，密钥配置项为 `DING_SECTOKEN`。
 - 摘要最大字符数可通过 `SUMMARY_MAX_CHARS` 配置，默认 800，取值范围 200 到 2048，越界会自动校准。
@@ -14,7 +18,7 @@ Go 编写的 Codex `notify` 外部通知程序。Codex 触发 `agent-turn-comple
 - 日志不会打印 webhook 地址，避免泄露 `access_token`。
 - 无第三方 Go 依赖。
 
-暂不支持飞书、Markdown 富文本、本地持久日志和重试队列。
+暂不支持Markdown 富文本、本地持久日志和重试队列。
 
 ## 构建
 

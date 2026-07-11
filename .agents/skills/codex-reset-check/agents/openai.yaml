@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Reset Check"
+  short_description: "Check Codex banked reset credit expiry times."
+  default_prompt: "Use $codex-reset-check to check my Codex banked resets and expiry times."

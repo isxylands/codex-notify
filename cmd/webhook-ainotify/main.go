@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,11 +22,13 @@ import (
 )
 
 const (
-	configPath             = "~/webhook-ainotify.env"
-	defaultCodexConfigPath = "~/.codex/config.toml"
-	defaultSummaryMaxChars = 800
-	minSummaryMaxChars     = 200
-	maxSummaryMaxChars     = 2048
+	configPath                      = "~/webhook-ainotify.env"
+	defaultCodexConfigPath          = "~/.codex/config.toml"
+	defaultSummaryMaxChars          = 800
+	defaultFilterInternalTitleTurns = true
+	minSummaryMaxChars              = 200
+	maxSummaryMaxChars              = 2048
+	filterInternalTitleTurnsKey     = "FILTER_INTERNAL_TITLE_TURNS"
 )
 
 var webhookKeys = []string{
@@ -50,10 +54,12 @@ type DingTalkResponse struct {
 }
 
 type DingTalkConfig struct {
-	Webhook         string
-	Secret          string
-	Source          string
-	SummaryMaxChars int
+	Webhook                         string
+	Secret                          string
+	Source                          string
+	SummaryMaxChars                 int
+	FilterInternalTitleTurns        bool
+	FilterInternalTitleTurnsInvalid bool
 }
 
 type internalTitleKind uint8
@@ -159,6 +165,9 @@ func run(args []string, stderr io.Writer) int {
 	if args[1] == "--config" {
 		return runCodexConfig(args[2:], stderr)
 	}
+	if args[1] == "--set-filter-enabled=false" {
+		return runSetFilterEnabledFalse(args[2:], stderr)
+	}
 
 	var notification CodexNotification
 	if err := json.Unmarshal([]byte(args[1]), &notification); err != nil {
@@ -175,6 +184,18 @@ func run(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ainotify: failed to resolve webhook: %v\n", err)
 		return 0
 	}
+	if config.FilterInternalTitleTurnsInvalid {
+		fmt.Fprintln(stderr, "ainotify: invalid FILTER_INTERNAL_TITLE_TURNS; filtering disabled")
+	}
+	if kind, skip := shouldSkipNotification(notification, config.FilterInternalTitleTurns); skip {
+		switch kind {
+		case internalTitleGeneration:
+			fmt.Fprintln(stderr, "ainotify: skipped notification reason=internal-title-generation")
+		case internalTitleDescriptionUpdate:
+			fmt.Fprintln(stderr, "ainotify: skipped notification reason=internal-title-description-update")
+		}
+		return 0
+	}
 	if config.Webhook == "" {
 		fmt.Fprintf(stderr, "ainotify: no DingTalk webhook configured; checked %s and environment variables\n", configPath)
 		return 0
@@ -185,6 +206,34 @@ func run(args []string, stderr io.Writer) int {
 		return 0
 	}
 
+	return 0
+}
+
+func runSetFilterEnabledFalse(args []string, stderr io.Writer) int {
+	path := configPath
+	for i := 0; i < len(args); i++ {
+		if args[i] != "--env-file" {
+			fmt.Fprintln(stderr, "ainotify: invalid filter update option")
+			return 1
+		}
+		i++
+		if i >= len(args) || strings.TrimSpace(args[i]) == "" {
+			fmt.Fprintln(stderr, "ainotify: --env-file requires a path")
+			return 1
+		}
+		path = args[i]
+	}
+
+	expanded, err := expandHome(path)
+	if err != nil {
+		fmt.Fprintln(stderr, "ainotify: failed to resolve filter config path")
+		return 1
+	}
+	if _, err := setFilterEnabledFalse(expanded); err != nil {
+		fmt.Fprintln(stderr, "ainotify: failed to set FILTER_INTERNAL_TITLE_TURNS=false")
+		return 1
+	}
+	fmt.Fprintln(stderr, "ainotify: FILTER_INTERNAL_TITLE_TURNS=false")
 	return 0
 }
 
@@ -567,12 +616,15 @@ func resolveDingTalkConfig() (DingTalkConfig, error) {
 	webhook, source := resolveValue(fileValues, webhookKeys)
 	secret, _ := resolveValue(fileValues, []string{"DING_SECTOKEN"})
 	summaryMaxChars := resolveSummaryMaxChars(fileValues)
+	filterInternalTitleTurns, filterInternalTitleTurnsInvalid := resolveFilterInternalTitleTurns(fileValues)
 
 	return DingTalkConfig{
-		Webhook:         webhook,
-		Secret:          secret,
-		Source:          source,
-		SummaryMaxChars: summaryMaxChars,
+		Webhook:                         webhook,
+		Secret:                          secret,
+		Source:                          source,
+		SummaryMaxChars:                 summaryMaxChars,
+		FilterInternalTitleTurns:        filterInternalTitleTurns,
+		FilterInternalTitleTurnsInvalid: filterInternalTitleTurnsInvalid,
 	}, nil
 }
 
@@ -614,6 +666,22 @@ func resolveSummaryMaxChars(fileValues map[string]string) int {
 	return clampSummaryMaxChars(value)
 }
 
+func resolveFilterInternalTitleTurns(fileValues map[string]string) (enabled bool, invalid bool) {
+	raw, configured := fileValues[filterInternalTitleTurnsKey]
+	if !configured {
+		raw, configured = os.LookupEnv(filterInternalTitleTurnsKey)
+	}
+	if !configured {
+		return defaultFilterInternalTitleTurns, false
+	}
+
+	enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		return false, true
+	}
+	return enabled, false
+}
+
 func clampSummaryMaxChars(value int) int {
 	if value < minSummaryMaxChars {
 		return minSummaryMaxChars
@@ -641,7 +709,12 @@ func readEnvFile(path string) (map[string]string, error) {
 	}
 	defer file.Close()
 
-	scanner := bufio.NewScanner(file)
+	return readEnv(file)
+}
+
+func readEnv(reader io.Reader) (map[string]string, error) {
+	result := make(map[string]string)
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 1024), 1024*1024)
 
 	for scanner.Scan() {
@@ -668,6 +741,216 @@ func readEnvFile(path string) (map[string]string, error) {
 	}
 
 	return result, nil
+}
+
+type atomicFileOps struct {
+	readFile func(string) ([]byte, error)
+	lstat    func(string) (os.FileInfo, error)
+	openFile func(string, int, os.FileMode) (*os.File, error)
+	rename   func(string, string) error
+	chmod    func(string, os.FileMode) error
+	remove   func(string) error
+}
+
+var defaultAtomicFileOps = atomicFileOps{
+	readFile: os.ReadFile,
+	lstat:    os.Lstat,
+	openFile: os.OpenFile,
+	rename:   os.Rename,
+	chmod:    os.Chmod,
+	remove:   os.Remove,
+}
+
+func setFilterEnabledFalse(path string) (string, error) {
+	return setFilterEnabledFalseWithOps(path, defaultAtomicFileOps)
+}
+
+func setFilterEnabledFalseWithOps(path string, ops atomicFileOps) (backupPath string, err error) {
+	if strings.TrimSpace(path) == "" {
+		return "", errors.New("empty config path")
+	}
+
+	original, existed, err := readRegularFileIfExists(path, ops)
+	if err != nil {
+		return "", err
+	}
+	updated := replaceFilterAssignment(original)
+	dir, base := filepath.Dir(path), filepath.Base(path)
+
+	if existed {
+		backupPath, err = createAndWriteExclusive(dir, "."+base+".filter-backup.", original, ops)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	tempPath, err := createAndWriteExclusive(dir, "."+base+".filter-new.", updated, ops)
+	if err != nil {
+		return backupPath, err
+	}
+	tempOwned := true
+	defer func() {
+		if tempOwned {
+			_ = ops.remove(tempPath)
+		}
+	}()
+
+	if err := ops.rename(tempPath, path); err != nil {
+		return backupPath, err
+	}
+	tempOwned = false
+	if err := ops.chmod(path, 0o600); err != nil {
+		return backupPath, restoreFilterConfig(path, backupPath, existed, ops, err)
+	}
+	verified, err := ops.readFile(path)
+	if err != nil || !containsDisabledFilter(verified) {
+		if err == nil {
+			err = errors.New("filter verification failed")
+		}
+		return backupPath, restoreFilterConfig(path, backupPath, existed, ops, err)
+	}
+	return backupPath, nil
+}
+
+func readRegularFileIfExists(path string, ops atomicFileOps) ([]byte, bool, error) {
+	info, err := ops.lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, errors.New("filter config is not a regular file")
+	}
+	content, err := ops.readFile(path)
+	return content, true, err
+}
+
+func createAndWriteExclusive(dir, prefix string, content []byte, ops atomicFileOps) (string, error) {
+	for attempt := 0; attempt < 32; attempt++ {
+		suffixBytes := make([]byte, 8)
+		if _, err := rand.Read(suffixBytes); err != nil {
+			return "", err
+		}
+		path := filepath.Join(dir, prefix+hex.EncodeToString(suffixBytes))
+		file, err := ops.openFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if err := writeSyncClose(file, content); err != nil {
+			_ = ops.remove(path)
+			return "", err
+		}
+		return path, nil
+	}
+	return "", errors.New("unable to create unique sibling file")
+}
+
+func writeSyncClose(file *os.File, content []byte) error {
+	if _, err := file.Write(content); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func restoreFilterConfig(path, backupPath string, existed bool, ops atomicFileOps, cause error) error {
+	if !existed {
+		if err := ops.remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w; failed to remove unverified config", cause)
+		}
+		return cause
+	}
+
+	original, err := ops.readFile(backupPath)
+	if err != nil {
+		return fmt.Errorf("%w; failed to read backup", cause)
+	}
+	restorePath, err := createAndWriteExclusive(filepath.Dir(path), "."+filepath.Base(path)+".filter-restore.", original, ops)
+	if err != nil {
+		return fmt.Errorf("%w; failed to prepare restore", cause)
+	}
+	restoreOwned := true
+	defer func() {
+		if restoreOwned {
+			_ = ops.remove(restorePath)
+		}
+	}()
+	if err := ops.rename(restorePath, path); err != nil {
+		return fmt.Errorf("%w; failed to restore config", cause)
+	}
+	restoreOwned = false
+	if err := ops.chmod(path, 0o600); err != nil {
+		return fmt.Errorf("%w; restored config mode verification failed", cause)
+	}
+	return cause
+}
+
+func replaceFilterAssignment(original []byte) []byte {
+	lines := strings.SplitAfter(string(original), "\n")
+	var builder strings.Builder
+	replaced := false
+	for _, line := range lines {
+		if !isFilterAssignment(line) {
+			builder.WriteString(line)
+			continue
+		}
+		if replaced {
+			continue
+		}
+		replaced = true
+		ending := ""
+		if strings.HasSuffix(line, "\r\n") {
+			ending = "\r\n"
+		} else if strings.HasSuffix(line, "\n") {
+			ending = "\n"
+		}
+		builder.WriteString(filterInternalTitleTurnsKey + "=false" + ending)
+	}
+	if replaced {
+		return []byte(builder.String())
+	}
+	if len(original) == 0 {
+		return []byte(filterInternalTitleTurnsKey + "=false\n")
+	}
+	if strings.HasSuffix(string(original), "\n") {
+		builder.WriteString(filterInternalTitleTurnsKey + "=false\n")
+	} else {
+		builder.WriteString("\n" + filterInternalTitleTurnsKey + "=false")
+	}
+	return []byte(builder.String())
+}
+
+func isFilterAssignment(line string) bool {
+	line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return false
+	}
+	line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+	key, _, ok := strings.Cut(line, "=")
+	return ok && strings.TrimSpace(key) == filterInternalTitleTurnsKey
+}
+
+func containsDisabledFilter(content []byte) bool {
+	values, err := readEnv(bytes.NewReader(content))
+	if err != nil {
+		return false
+	}
+	raw, ok := values[filterInternalTitleTurnsKey]
+	if !ok {
+		return false
+	}
+	enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+	return err == nil && !enabled
 }
 
 func expandHome(path string) (string, error) {

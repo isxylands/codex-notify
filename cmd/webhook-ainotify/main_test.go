@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -130,6 +131,289 @@ func TestShouldSkipNotification(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveFilterInternalTitleTurns(t *testing.T) {
+	tests := []struct {
+		name        string
+		fileValue   *string
+		envValue    *string
+		want        bool
+		wantInvalid bool
+	}{
+		{name: "default", want: true},
+		{name: "environment false", envValue: stringPointer("false")},
+		{name: "file overrides environment", fileValue: stringPointer("false"), envValue: stringPointer("true")},
+		{name: "one", fileValue: stringPointer("1"), want: true},
+		{name: "zero", fileValue: stringPointer("0")},
+		{name: "invalid", fileValue: stringPointer("not-a-bool"), wantInvalid: true},
+		{name: "explicit empty is invalid", fileValue: stringPointer(""), wantInvalid: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(filterInternalTitleTurnsKey, "")
+			if test.envValue == nil {
+				if err := os.Unsetenv(filterInternalTitleTurnsKey); err != nil {
+					t.Fatalf("unset environment: %v", err)
+				}
+			} else {
+				t.Setenv(filterInternalTitleTurnsKey, *test.envValue)
+			}
+			values := map[string]string{}
+			if test.fileValue != nil {
+				values[filterInternalTitleTurnsKey] = *test.fileValue
+			}
+			got, invalid := resolveFilterInternalTitleTurns(values)
+			if got != test.want || invalid != test.wantInvalid {
+				t.Fatalf("resolveFilterInternalTitleTurns() = (%t, %t), want (%t, %t)", got, invalid, test.want, test.wantInvalid)
+			}
+		})
+	}
+}
+
+func TestResolveDingTalkConfigIncludesFilterState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(filterInternalTitleTurnsKey, "true")
+	writeConfig(t, home, filterInternalTitleTurnsKey+"=false\n")
+
+	config, err := resolveDingTalkConfig()
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+	if config.FilterInternalTitleTurns || config.FilterInternalTitleTurnsInvalid {
+		t.Fatalf("filter state = (%t, %t), want (false, false)", config.FilterInternalTitleTurns, config.FilterInternalTitleTurnsInvalid)
+	}
+}
+
+func TestRunFiltersOnlySameBranchInternalTitleTurns(t *testing.T) {
+	titleOutput := `{"title":"Example task","description":"Example description"}`
+	descriptionOutput := `{"description":"Example description"}`
+	tests := []struct {
+		name         string
+		messages     []string
+		output       string
+		filterConfig string
+		wantCalls    int
+		wantStderr   string
+	}{
+		{name: "generation", messages: []string{titleGenerationInput}, output: titleOutput, wantStderr: "ainotify: skipped notification reason=internal-title-generation\n"},
+		{name: "description update", messages: []string{titleUpdateInput}, output: descriptionOutput, wantStderr: "ainotify: skipped notification reason=internal-title-description-update\n"},
+		{name: "disabled", messages: []string{titleGenerationInput}, output: titleOutput, filterConfig: "false", wantCalls: 1},
+		{name: "input only", messages: []string{titleGenerationInput}, output: "Example task completed", wantCalls: 1},
+		{name: "output only", messages: []string{"Complete the example task"}, output: titleOutput, wantCalls: 1},
+		{name: "both in one message", messages: []string{titleGenerationInput + "\n" + titleUpdateInput}, output: titleOutput, wantCalls: 1},
+		{name: "both in separate messages", messages: []string{titleGenerationInput, titleUpdateInput}, output: descriptionOutput, wantCalls: 1},
+		{name: "generation input description output", messages: []string{titleGenerationInput}, output: descriptionOutput, wantCalls: 1},
+		{name: "description input generation output", messages: []string{titleUpdateInput}, output: titleOutput, wantCalls: 1},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				fmt.Fprint(w, `{"errcode":0}`)
+			}))
+			defer server.Close()
+			content := "DINGTALK_WEBHOOK=" + server.URL + "\n"
+			if test.filterConfig != "" {
+				content += filterInternalTitleTurnsKey + "=" + test.filterConfig + "\n"
+			}
+			writeConfig(t, home, content)
+
+			payload, err := json.Marshal(CodexNotification{
+				Type:                 "agent-turn-complete",
+				InputMessages:        test.messages,
+				LastAssistantMessage: test.output,
+			})
+			if err != nil {
+				t.Fatalf("marshal notification: %v", err)
+			}
+			var stderr bytes.Buffer
+			if code := run([]string{"webhook-ainotify", string(payload)}, &stderr); code != 0 {
+				t.Fatalf("exit code = %d", code)
+			}
+			if calls != test.wantCalls {
+				t.Fatalf("webhook calls = %d, want %d", calls, test.wantCalls)
+			}
+			if stderr.String() != test.wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), test.wantStderr)
+			}
+		})
+	}
+}
+
+func TestRunInvalidFilterDisablesFilteringWithoutLeakingValue(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		fmt.Fprint(w, `{"errcode":0}`)
+	}))
+	defer server.Close()
+	writeConfig(t, home, "DINGTALK_WEBHOOK="+server.URL+"\n"+filterInternalTitleTurnsKey+"=dummy-invalid-filter-value\n")
+	payload, _ := json.Marshal(CodexNotification{Type: "agent-turn-complete", InputMessages: []string{titleGenerationInput}, LastAssistantMessage: `{"title":"Example","description":"Example"}`})
+
+	var stderr bytes.Buffer
+	if code := run([]string{"webhook-ainotify", string(payload)}, &stderr); code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if calls != 1 {
+		t.Fatalf("webhook calls = %d, want 1", calls)
+	}
+	if got := stderr.String(); got != "ainotify: invalid FILTER_INTERNAL_TITLE_TURNS; filtering disabled\n" || strings.Contains(got, "dummy-invalid-filter-value") {
+		t.Fatalf("stderr = %q", got)
+	}
+}
+
+func TestSetFilterEnabledFalse(t *testing.T) {
+	tests := []struct {
+		name     string
+		original *string
+		want     string
+	}{
+		{name: "file absent", want: "FILTER_INTERNAL_TITLE_TURNS=false\n"},
+		{name: "key absent", original: stringPointer("DINGTALK_WEBHOOK=https://example.invalid/hook\n"), want: "DINGTALK_WEBHOOK=https://example.invalid/hook\nFILTER_INTERNAL_TITLE_TURNS=false\n"},
+		{name: "key absent no final newline", original: stringPointer("DING_SECTOKEN=dummy-signing-secret-for-test"), want: "DING_SECTOKEN=dummy-signing-secret-for-test\nFILTER_INTERNAL_TITLE_TURNS=false"},
+		{name: "single quoted key", original: stringPointer("FILTER_INTERNAL_TITLE_TURNS='true'\nDINGTALK_WEBHOOK=https://example.invalid/hook\n"), want: "FILTER_INTERNAL_TITLE_TURNS=false\nDINGTALK_WEBHOOK=https://example.invalid/hook\n"},
+		{name: "duplicates and comment", original: stringPointer("# FILTER_INTERNAL_TITLE_TURNS=true\nFILTER_INTERNAL_TITLE_TURNS=true\nDING_SECTOKEN=dummy-signing-secret-for-test\nexport FILTER_INTERNAL_TITLE_TURNS=1\n"), want: "# FILTER_INTERNAL_TITLE_TURNS=true\nFILTER_INTERNAL_TITLE_TURNS=false\nDING_SECTOKEN=dummy-signing-secret-for-test\n"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "webhook-ainotify.env")
+			if test.original != nil {
+				if err := os.WriteFile(path, []byte(*test.original), 0o644); err != nil {
+					t.Fatalf("write original: %v", err)
+				}
+			}
+			backup, err := setFilterEnabledFalse(path)
+			if err != nil {
+				t.Fatalf("set filter: %v", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read result: %v", err)
+			}
+			if string(got) != test.want {
+				t.Fatalf("result = %q, want %q", string(got), test.want)
+			}
+			info, err := os.Stat(path)
+			if err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatalf("result mode = %v, err = %v; want 0600", info.Mode().Perm(), err)
+			}
+			if test.original == nil {
+				if backup != "" {
+					t.Fatalf("backup = %q, want empty", backup)
+				}
+			} else {
+				backupContent, err := os.ReadFile(backup)
+				if err != nil || string(backupContent) != *test.original {
+					t.Fatalf("backup content = %q, err = %v", string(backupContent), err)
+				}
+				backupInfo, err := os.Stat(backup)
+				if err != nil || backupInfo.Mode().Perm() != 0o600 {
+					t.Fatalf("backup mode = %v, err = %v; want 0600", backupInfo.Mode().Perm(), err)
+				}
+			}
+		})
+	}
+}
+
+func TestSetFilterEnabledFalseWriteFailurePreservesOriginal(t *testing.T) {
+	testSetFilterFailurePreservesOriginal(t, func(path string, ops *atomicFileOps) {
+		originalOpen := ops.openFile
+		ops.openFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+			if strings.Contains(filepath.Base(name), ".filter-new.") {
+				file, err := originalOpen(name, flag, perm)
+				if err != nil {
+					return nil, err
+				}
+				_ = file.Close()
+				return os.Open(name)
+			}
+			return originalOpen(name, flag, perm)
+		}
+	})
+}
+
+func TestSetFilterEnabledFalseRenameFailurePreservesOriginal(t *testing.T) {
+	testSetFilterFailurePreservesOriginal(t, func(path string, ops *atomicFileOps) {
+		originalRename := ops.rename
+		ops.rename = func(oldPath, newPath string) error {
+			if newPath == path {
+				return errors.New("injected rename failure")
+			}
+			return originalRename(oldPath, newPath)
+		}
+	})
+}
+
+func TestSetFilterEnabledFalseVerificationFailureRestoresOriginal(t *testing.T) {
+	testSetFilterFailurePreservesOriginal(t, func(path string, ops *atomicFileOps) {
+		originalRead := ops.readFile
+		pathReads := 0
+		ops.readFile = func(name string) ([]byte, error) {
+			if name == path {
+				pathReads++
+				if pathReads == 2 {
+					return nil, errors.New("injected verification failure")
+				}
+			}
+			return originalRead(name)
+		}
+	})
+}
+
+func TestSetFilterEnabledFalseCommandIsSanitized(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "webhook-ainotify.env")
+	original := "DING_SECTOKEN=dummy-signing-secret-for-test\nDINGTALK_WEBHOOK=https://example.invalid/hook\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	var stderr bytes.Buffer
+	if code := run([]string{"webhook-ainotify", "--set-filter-enabled=false", "--env-file", path}, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if got := stderr.String(); got != "ainotify: FILTER_INTERNAL_TITLE_TURNS=false\n" || strings.Contains(got, "dummy-signing-secret-for-test") {
+		t.Fatalf("stderr = %q", got)
+	}
+}
+
+func testSetFilterFailurePreservesOriginal(t *testing.T, inject func(string, *atomicFileOps)) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "webhook-ainotify.env")
+	original := "DINGTALK_WEBHOOK=https://example.invalid/hook\nFILTER_INTERNAL_TITLE_TURNS=true\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatalf("write original: %v", err)
+	}
+	ops := defaultAtomicFileOps
+	inject(path, &ops)
+	if _, err := setFilterEnabledFalseWithOps(path, ops); err == nil {
+		t.Fatal("set filter succeeded, want failure")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read original after failure: %v", err)
+	}
+	if string(got) != original {
+		t.Fatalf("original changed after failure: %q", string(got))
+	}
+	newFiles, err := filepath.Glob(filepath.Join(dir, ".webhook-ainotify.env.filter-new.*"))
+	if err != nil || len(newFiles) != 0 {
+		t.Fatalf("owned temporary files = %v, err = %v; want none", newFiles, err)
+	}
+}
+
+func stringPointer(value string) *string {
+	return &value
 }
 
 func TestRunSendsAgentTurnCompleteNotificationFromConfigFile(t *testing.T) {

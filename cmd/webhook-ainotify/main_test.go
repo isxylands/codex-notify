@@ -15,6 +15,123 @@ import (
 	"time"
 )
 
+const (
+	titleGenerationInput = "provide a short title for a task\nshown in the UI to represent the prompt\nreturn a structured title field and structured description field"
+	titleUpdateInput     = "current title\ndo not respond with prose\nreturn a structured description field"
+)
+
+func TestClassifyInternalTitleTurn(t *testing.T) {
+	tests := []struct {
+		name     string
+		messages []string
+		want     internalTitleKind
+	}{
+		{name: "generation", messages: []string{titleGenerationInput}, want: internalTitleGeneration},
+		{name: "description update", messages: []string{titleUpdateInput}, want: internalTitleDescriptionUpdate},
+		{name: "generation fragments split", messages: []string{"provide a short title for a task", "shown in the UI to represent the prompt", "structured title field and structured description field"}, want: internalTitleNone},
+		{name: "generation fragment missing", messages: []string{"provide a short title for a task\nstructured title field and structured description field"}, want: internalTitleNone},
+		{name: "description fragment missing", messages: []string{"current title\nstructured description field"}, want: internalTitleNone},
+		{name: "description fragments split", messages: []string{"current title", "do not respond", "structured description field"}, want: internalTitleNone},
+		{name: "both in one message", messages: []string{titleGenerationInput + "\n" + titleUpdateInput}, want: internalTitleNone},
+		{name: "both in separate messages", messages: []string{titleGenerationInput, titleUpdateInput}, want: internalTitleNone},
+		{name: "case sensitive", messages: []string{strings.ToUpper(titleGenerationInput)}, want: internalTitleNone},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := classifyInternalTitleTurn(test.messages); got != test.want {
+				t.Fatalf("classifyInternalTitleTurn() = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestIsStructuredTitleResponse(t *testing.T) {
+	tests := []struct {
+		name    string
+		message string
+		want    bool
+	}{
+		{name: "standard", message: `{"title":"Example task","description":"Example description"}`, want: true},
+		{name: "key order and whitespace", message: "  {\n\"description\":\" Example description \",\"title\":\" Example task \"}\n ", want: true},
+		{name: "missing description", message: `{"title":"Example task"}`},
+		{name: "extra field", message: `{"title":"Example task","description":"Example description","status":"done"}`},
+		{name: "empty title", message: `{"title":" ","description":"Example description"}`},
+		{name: "non string", message: `{"title":1,"description":"Example description"}`},
+		{name: "null", message: `{"title":null,"description":"Example description"}`},
+		{name: "array", message: `[{"title":"Example task","description":"Example description"}]`},
+		{name: "invalid", message: `{"title":`},
+		{name: "external text", message: `result: {"title":"Example task","description":"Example description"}`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isStructuredTitleResponse(test.message); got != test.want {
+				t.Fatalf("isStructuredTitleResponse(%q) = %t, want %t", test.message, got, test.want)
+			}
+		})
+	}
+}
+
+func TestIsStructuredTitleDescriptionUpdate(t *testing.T) {
+	tests := []struct {
+		name    string
+		message string
+		want    bool
+	}{
+		{name: "standard", message: `{"description":"Example description"}`, want: true},
+		{name: "whitespace", message: " \n{\"description\":\" Example description \"}\n", want: true},
+		{name: "title response", message: `{"title":"Example task","description":"Example description"}`},
+		{name: "extra field", message: `{"description":"Example description","status":"done"}`},
+		{name: "empty", message: `{"description":" "}`},
+		{name: "non string", message: `{"description":1}`},
+		{name: "null", message: `{"description":null}`},
+		{name: "array", message: `[{"description":"Example description"}]`},
+		{name: "invalid", message: `{"description":`},
+		{name: "external text", message: `result: {"description":"Example description"}`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isStructuredTitleDescriptionUpdate(test.message); got != test.want {
+				t.Fatalf("isStructuredTitleDescriptionUpdate(%q) = %t, want %t", test.message, got, test.want)
+			}
+		})
+	}
+}
+
+func TestShouldSkipNotification(t *testing.T) {
+	titleOutput := `{"title":"Example task","description":"Example description"}`
+	descriptionOutput := `{"description":"Example description"}`
+	tests := []struct {
+		name          string
+		notification  CodexNotification
+		filterEnabled bool
+		wantKind      internalTitleKind
+		wantSkip      bool
+	}{
+		{name: "generation", notification: CodexNotification{InputMessages: []string{titleGenerationInput}, LastAssistantMessage: titleOutput}, filterEnabled: true, wantKind: internalTitleGeneration, wantSkip: true},
+		{name: "description update", notification: CodexNotification{InputMessages: []string{titleUpdateInput}, LastAssistantMessage: descriptionOutput}, filterEnabled: true, wantKind: internalTitleDescriptionUpdate, wantSkip: true},
+		{name: "generation input with description output", notification: CodexNotification{InputMessages: []string{titleGenerationInput}, LastAssistantMessage: descriptionOutput}, filterEnabled: true},
+		{name: "description input with generation output", notification: CodexNotification{InputMessages: []string{titleUpdateInput}, LastAssistantMessage: titleOutput}, filterEnabled: true},
+		{name: "both inputs in one message", notification: CodexNotification{InputMessages: []string{titleGenerationInput + "\n" + titleUpdateInput}, LastAssistantMessage: titleOutput}, filterEnabled: true},
+		{name: "both inputs in separate messages", notification: CodexNotification{InputMessages: []string{titleGenerationInput, titleUpdateInput}, LastAssistantMessage: descriptionOutput}, filterEnabled: true},
+		{name: "normal business task with title json", notification: CodexNotification{InputMessages: []string{"Summarize the example project"}, LastAssistantMessage: titleOutput}, filterEnabled: true},
+		{name: "matching input with plain text", notification: CodexNotification{InputMessages: []string{titleGenerationInput}, LastAssistantMessage: "Example task"}, filterEnabled: true},
+		{name: "disabled generation", notification: CodexNotification{InputMessages: []string{titleGenerationInput}, LastAssistantMessage: titleOutput}, filterEnabled: false},
+		{name: "disabled description update", notification: CodexNotification{InputMessages: []string{titleUpdateInput}, LastAssistantMessage: descriptionOutput}, filterEnabled: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotKind, gotSkip := shouldSkipNotification(test.notification, test.filterEnabled)
+			if gotKind != test.wantKind || gotSkip != test.wantSkip {
+				t.Fatalf("shouldSkipNotification() = (%d, %t), want (%d, %t)", gotKind, gotSkip, test.wantKind, test.wantSkip)
+			}
+		})
+	}
+}
+
 func TestRunSendsAgentTurnCompleteNotificationFromConfigFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

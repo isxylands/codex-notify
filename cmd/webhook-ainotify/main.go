@@ -56,9 +56,94 @@ type DingTalkConfig struct {
 	SummaryMaxChars int
 }
 
+type internalTitleKind uint8
+
+const (
+	internalTitleNone internalTitleKind = iota
+	internalTitleGeneration
+	internalTitleDescriptionUpdate
+)
+
 type CodexConfigOptions struct {
 	ConfigPath string
 	NotifyBin  string
+}
+
+func classifyInternalTitleTurn(messages []string) internalTitleKind {
+	var matchesGeneration, matchesDescriptionUpdate bool
+	for _, message := range messages {
+		message = strings.TrimSpace(message)
+		if strings.Contains(message, "provide a short title for a task") &&
+			strings.Contains(message, "shown in the UI to represent the prompt") &&
+			strings.Contains(message, "structured title field") &&
+			strings.Contains(message, "structured description field") {
+			matchesGeneration = true
+		}
+		if strings.Contains(message, "current title") &&
+			strings.Contains(message, "do not respond") &&
+			strings.Contains(message, "structured description field") {
+			matchesDescriptionUpdate = true
+		}
+	}
+
+	switch {
+	case matchesGeneration && !matchesDescriptionUpdate:
+		return internalTitleGeneration
+	case matchesDescriptionUpdate && !matchesGeneration:
+		return internalTitleDescriptionUpdate
+	default:
+		return internalTitleNone
+	}
+}
+
+func isStructuredTitleResponse(message string) bool {
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(strings.TrimSpace(message)), &payload); err != nil || len(payload) != 2 {
+		return false
+	}
+
+	var title, description string
+	titleJSON, hasTitle := payload["title"]
+	descriptionJSON, hasDescription := payload["description"]
+	if !hasTitle || !hasDescription ||
+		json.Unmarshal(titleJSON, &title) != nil ||
+		json.Unmarshal(descriptionJSON, &description) != nil {
+		return false
+	}
+	return strings.TrimSpace(title) != "" && strings.TrimSpace(description) != ""
+}
+
+func isStructuredTitleDescriptionUpdate(message string) bool {
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(strings.TrimSpace(message)), &payload); err != nil || len(payload) != 1 {
+		return false
+	}
+
+	descriptionJSON, ok := payload["description"]
+	if !ok {
+		return false
+	}
+	var description string
+	return json.Unmarshal(descriptionJSON, &description) == nil && strings.TrimSpace(description) != ""
+}
+
+func shouldSkipNotification(notification CodexNotification, filterEnabled bool) (internalTitleKind, bool) {
+	if !filterEnabled {
+		return internalTitleNone, false
+	}
+
+	kind := classifyInternalTitleTurn(notification.InputMessages)
+	switch kind {
+	case internalTitleGeneration:
+		if isStructuredTitleResponse(notification.LastAssistantMessage) {
+			return kind, true
+		}
+	case internalTitleDescriptionUpdate:
+		if isStructuredTitleDescriptionUpdate(notification.LastAssistantMessage) {
+			return kind, true
+		}
+	}
+	return internalTitleNone, false
 }
 
 func main() {

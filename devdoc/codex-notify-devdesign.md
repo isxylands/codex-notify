@@ -35,6 +35,8 @@ Codex 官方 `notify` 会把一个 JSON 通知对象作为单个命令行参数�
 13. 提供 `scripts/build.sh` 一键构建脚本，支持按需构建一个或多个平台的静态可执行程序，默认输出到 `dist/`。
 14. 不打印 webhook 地址或加签密钥，避免泄露 token。
 15. 无第三方 Go 依赖。
+16. 默认过滤已确认的内部标题生成与标题描述更新事件；只有同分支输入指纹和严格 JSON 输出合同同时命中才跳过，其他情况 fail-open。
+17. 提供只关闭 `FILTER_INTERNAL_TITLE_TURNS` 的原子单键命令，不实现通用凭据编辑器。
 
 ### 暂不实现
 
@@ -121,7 +123,33 @@ SUMMARY_MAX_CHARS=800
 2. 配置值低于 200 时，自动按 200 处理。
 3. 配置值高于 2048 时，自动按 2048 处理。
 
-### 4. 本机配置文件
+### 4. 内部标题元数据过滤
+
+配置项：
+
+```bash
+FILTER_INTERNAL_TITLE_TURNS=true
+```
+
+优先级为配置文件高于同名环境变量；未配置时默认 `true`。值使用 `strconv.ParseBool` 解析。显式非法值返回 `enabled=false, invalid=true`，运行时关闭过滤并只输出 `ainotify: invalid FILTER_INTERNAL_TITLE_TURNS; filtering disabled`，不得记录原值。
+
+判定合同：
+
+1. 分支 A 要求同一条输入包含 `provide a short title for a task`、`shown in the UI to represent the prompt`、`structured title field`、`structured description field`，输出必须是只含非空字符串 `title`、`description` 的 JSON 对象；reason code 为 `internal-title-generation`。
+2. 分支 B 要求同一条输入包含 `current title`、`do not respond`、`structured description field`，输出必须是只含非空字符串 `description` 的 JSON 对象；reason code 为 `internal-title-description-update`。
+3. 两分支输出关系为 `DISTINCT`，各自使用独立严格 parser。跨分支输入输出组合不跳过。
+4. A/B 输入同时命中、片段跨 message、JSON 外文本、额外字段、空值、类型错误或解析失败均 fail-open。
+5. 上游没有显式 `purpose` 字段，因此这是高置信启发式；上游漂移时优先关闭过滤并重新取证，不能扩大为模糊匹配。
+
+专用关闭命令：
+
+```bash
+webhook-ainotify --set-filter-enabled=false --env-file /Users/your-user/path/to/webhook-ainotify.env
+```
+
+它只修改目标键：重复的未注释赋值收敛为唯一 `FILTER_INTERNAL_TITLE_TURNS=false`，其他字节保持原顺序。源文件存在时先建立同目录、exclusive-create、`0600` 的唯一备份；新内容写入同目录唯一临时文件并完成 `Sync`、关闭后，才以 `Rename` 替换。替换前失败保持原文件，替换后验证失败从本轮备份经另一唯一临时文件原子恢复。成功输出固定脱敏文本，备份保留到回归完成后由用户决定清理。
+
+### 5. 本机配置文件
 
 路径固定为：
 
@@ -135,6 +163,7 @@ SUMMARY_MAX_CHARS=800
 DINGTALK_WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=<your-dingtalk-access-token>'
 DING_SECTOKEN='<your-dingtalk-signing-secret>'
 SUMMARY_MAX_CHARS=800
+FILTER_INTERNAL_TITLE_TURNS=true
 ```
 
 建议权限：
@@ -214,13 +243,25 @@ scripts/build.sh all
 3. 使用 `CGO_ENABLED=0` 构建静态可执行程序。
 4. 支持 `DIST_DIR` 环境变量覆盖输出目录。
 
-安装到本机 Codex bin：
+安装或更新到本机 Codex bin 时，禁止直接覆盖写生效文件；明确获得安装授权后，使用目标同目录唯一候选和 `mv`：
 
 ```bash
-mkdir -p ~/.codex/bin
-go build -o ~/.codex/bin/webhook-ainotify ./cmd/webhook-ainotify
-chmod +x ~/.codex/bin/webhook-ainotify
+target_dir="$HOME/.codex/bin"
+mkdir -p "$target_dir" || exit 1
+candidate=""
+cleanup_candidate() {
+  test -z "$candidate" || test ! -f "$candidate" || unlink -- "$candidate"
+}
+trap cleanup_candidate EXIT
+candidate="$(mktemp "$target_dir/.webhook-ainotify.new.XXXXXX")" || exit 1
+test -n "$candidate" && test -f "$candidate" || exit 1
+go build -o "$candidate" ./cmd/webhook-ainotify || exit 1
+chmod +x "$candidate" || exit 1
+mv -- "$candidate" "$target_dir/webhook-ainotify" || exit 1
+candidate=""
 ```
+
+候选与目标必须处于同一目录/文件系统，最后的 `mv` 才能以 rename 方式原子替换，避免并发通知读取半写入二进制。二进制回滚遵守同一约束：从已核验备份复制到同目录唯一临时文件，校验并设置可执行权限后再 `mv`；禁止固定 `.rollback` 名称，只清理本轮可证明所有权的临时文件。
 
 ---
 
@@ -278,8 +319,9 @@ notify = ["/Users/your-user/.codex/computer-use/Codex Computer Use.app/Contents/
 
 1. 不要写成 `~/.codex/bin/webhook-ainotify`，因为 `~` 不一定会被 Codex 当成 shell 一样展开。
 2. `--previous-notify` 的值是一个 JSON 数组字符串，内部双引号必须转义。
-3. 修改 `~/.codex/config.toml` 后，重启 Codex App。
-4. 修改 `~/webhook-ainotify.env` 后，不需要重启 Codex App。
+3. 只有修改 `~/.codex/config.toml` 中的 `notify` 命令或参数后，才建议重启 Codex App。
+4. 替换 `notify` 已指向的二进制后，下一次事件会启动新程序，无需重启 Codex App。
+5. 修改 `~/webhook-ainotify.env`（包括关闭过滤）后无需重启 Codex App，程序每次执行都会重新读取。
 
 ---
 
@@ -310,11 +352,13 @@ notify = ["/Users/your-user/.codex/computer-use/Codex Computer Use.app/Contents/
 6. 环境变量和配置文件都存在时，使用配置文件中的 webhook。
 7. 配置 `DING_SECTOKEN` 时，webhook 请求 URL 自动追加新的 `timestamp` 和 `sign`。
 8. 配置 `SUMMARY_MAX_CHARS` 时，摘要按配置值截断；未配置默认 800；低于 200 或高于 2048 时自动校准到边界值。
-9. `--config` 对无 notify、直接 notify、SkyComputerUseClient、未知 notify 场景均有测试覆盖。
-10. 非 `agent-turn-complete` 事件不发送通知。
-11. 钉钉返回非 0 `errcode` 时，程序向 stderr 输出错误，但不影响 Codex 主流程。
-12. 修改 `~/webhook-ainotify.env` 后，不需要重新编译程序。
-13. 修改 `~/.codex/config.toml` 后，重启 Codex App 再验证。
+9. 默认开启过滤时，A/B 同分支联合命中不发送 HTTP；关闭、非法、双分支或跨分支组合继续发送。
+10. 专用关闭命令只改变目标键，最终 mode 为 `0600`，写入、rename 或替换后验证失败均不破坏原配置。
+11. `--config` 对无 notify、直接 notify、SkyComputerUseClient、未知 notify 场景均有测试覆盖。
+12. 非 `agent-turn-complete` 事件不发送通知。
+13. 钉钉返回非 0 `errcode` 时，程序向 stderr 输出错误，但不影响 Codex 主流程。
+14. 修改 `~/webhook-ainotify.env` 或替换既有通知二进制后无需重启 Codex App。
+15. 修改 `~/.codex/config.toml` 的 `notify` 命令或参数后，重启 Codex App 再验证。
 
 ---
 
@@ -326,6 +370,8 @@ notify = ["/Users/your-user/.codex/computer-use/Codex Computer Use.app/Contents/
 4. **加签失败风险**：本机时间不准会导致 `timestamp` 无效；钉钉要求时间误差不能超过 1 小时。
 5. **限流风险**：钉钉自定义机器人每分钟最多 20 条消息，超过后可能被限流 10 分钟。
 6. **兼容性风险**：程序不依赖第三方 Go 包，减少构建和分发风险。
+7. **启发式漂移风险**：输入指纹或输出合同不匹配时必须 fail-open；发现漏过滤后可用专用命令即时关闭，再按新样本复审。
+8. **原子替换风险**：构建、安装和回滚候选不得使用正在生效的目标或固定临时名；候选与目标必须同目录，只清理本轮所有的唯一临时文件。
 
 [1]: https://developers.openai.com/codex/app/settings "Settings – Codex app | OpenAI Developers"
 [2]: https://developers.openai.com/codex/config-advanced "Advanced Configuration – Codex | OpenAI Developers"

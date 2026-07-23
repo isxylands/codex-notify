@@ -255,13 +255,13 @@ cleanup_candidate() {
 trap cleanup_candidate EXIT
 candidate="$(mktemp "$target_dir/.webhook-ainotify.new.XXXXXX")" || exit 1
 test -n "$candidate" && test -f "$candidate" || exit 1
-go build -o "$candidate" ./cmd/webhook-ainotify || exit 1
+go build -buildvcs=false -o "$candidate" ./cmd/webhook-ainotify || exit 1
 chmod +x "$candidate" || exit 1
 mv -- "$candidate" "$target_dir/webhook-ainotify" || exit 1
 candidate=""
 ```
 
-候选与目标必须处于同一目录/文件系统，最后的 `mv` 才能以 rename 方式原子替换，避免并发通知读取半写入二进制。二进制回滚遵守同一约束：从已核验备份复制到同目录唯一临时文件，校验并设置可执行权限后再 `mv`；禁止固定 `.rollback` 名称，只清理本轮可证明所有权的临时文件。
+候选与目标必须处于同一目录/文件系统，最后的 `mv` 才能以 rename 方式原子替换，避免并发通知读取半写入二进制。跨 T4/T5/T8 比较 SHA-256 的候选统一使用 `-buildvcs=false`；否则 Go 默认写入当前 `vcs.revision`，纯文档提交也会让相同 Go 源码得到不同二进制。该参数不代替源码 Gate：构建前仍须确认工作区干净、Go 构建输入相对 T4 source commit 无漂移且工具链一致。二进制回滚遵守同一约束：从已核验备份复制到同目录唯一临时文件，校验并设置可执行权限后再 `mv`；禁止固定 `.rollback` 名称，只清理本轮可证明所有权的临时文件。
 
 ---
 

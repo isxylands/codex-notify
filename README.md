@@ -65,13 +65,13 @@ cleanup_candidate() {
 trap cleanup_candidate EXIT
 candidate="$(mktemp "$target_dir/.webhook-ainotify.new.XXXXXX")" || exit 1
 test -n "$candidate" && test -f "$candidate" || exit 1
-go build -o "$candidate" ./cmd/webhook-ainotify || exit 1
+go build -buildvcs=false -o "$candidate" ./cmd/webhook-ainotify || exit 1
 chmod +x "$candidate" || exit 1
 mv -- "$candidate" "$target_dir/webhook-ainotify" || exit 1
 candidate=""
 ```
 
-临时文件与目标文件必须位于同一目录、同一文件系统；最后一步 `mv` 才能以 rename 方式替换，避免通知恰好触发时读到写入一半的二进制。不要直接以正在生效的目标路径或固定候选文件名作为 `go build -o` 输出。
+临时文件与目标文件必须位于同一目录、同一文件系统；最后一步 `mv` 才能以 rename 方式替换，避免通知恰好触发时读到写入一半的二进制。安装候选固定使用 `-buildvcs=false`，避免纯文档提交改变 Go 自动写入的 `vcs.revision`，导致相同源码在验证和安装阶段产生不同 SHA-256。不要直接以正在生效的目标路径或固定候选文件名作为 `go build -o` 输出。
 
 ## 配置钉钉 webhook
 

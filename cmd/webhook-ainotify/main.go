@@ -79,15 +79,16 @@ func classifyInternalTitleTurn(messages []string) internalTitleKind {
 	var matchesGeneration, matchesDescriptionUpdate bool
 	for _, message := range messages {
 		message = strings.TrimSpace(message)
+		normalizedForDescriptionUpdate := strings.ToLower(message)
 		if strings.Contains(message, "provide a short title for a task") &&
 			strings.Contains(message, "shown in the UI to represent the prompt") &&
 			strings.Contains(message, "structured title field") &&
 			strings.Contains(message, "structured description field") {
 			matchesGeneration = true
 		}
-		if strings.Contains(message, "current title") &&
-			strings.Contains(message, "do not respond") &&
-			strings.Contains(message, "structured description field") {
+		if strings.Contains(normalizedForDescriptionUpdate, "current title") &&
+			strings.Contains(normalizedForDescriptionUpdate, "do not respond") &&
+			strings.Contains(normalizedForDescriptionUpdate, "structured description field") {
 			matchesDescriptionUpdate = true
 		}
 	}
@@ -166,7 +167,10 @@ func run(args []string, stderr io.Writer) int {
 		return runCodexConfig(args[2:], stderr)
 	}
 	if args[1] == "--set-filter-enabled=false" {
-		return runSetFilterEnabledFalse(args[2:], stderr)
+		return runSetFilterEnabled(args[2:], false, stderr)
+	}
+	if args[1] == "--set-filter-enabled=true" {
+		return runSetFilterEnabled(args[2:], true, stderr)
 	}
 
 	var notification CodexNotification
@@ -209,7 +213,7 @@ func run(args []string, stderr io.Writer) int {
 	return 0
 }
 
-func runSetFilterEnabledFalse(args []string, stderr io.Writer) int {
+func runSetFilterEnabled(args []string, enabled bool, stderr io.Writer) int {
 	path := configPath
 	for i := 0; i < len(args); i++ {
 		if args[i] != "--env-file" {
@@ -229,11 +233,11 @@ func runSetFilterEnabledFalse(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "ainotify: failed to resolve filter config path")
 		return 1
 	}
-	if _, err := setFilterEnabledFalse(expanded); err != nil {
-		fmt.Fprintln(stderr, "ainotify: failed to set FILTER_INTERNAL_TITLE_TURNS=false")
+	if _, err := setFilterEnabled(expanded, enabled); err != nil {
+		fmt.Fprintf(stderr, "ainotify: failed to set FILTER_INTERNAL_TITLE_TURNS=%t\n", enabled)
 		return 1
 	}
-	fmt.Fprintln(stderr, "ainotify: FILTER_INTERNAL_TITLE_TURNS=false")
+	fmt.Fprintf(stderr, "ainotify: FILTER_INTERNAL_TITLE_TURNS=%t\n", enabled)
 	return 0
 }
 
@@ -761,11 +765,11 @@ var defaultAtomicFileOps = atomicFileOps{
 	remove:   os.Remove,
 }
 
-func setFilterEnabledFalse(path string) (string, error) {
-	return setFilterEnabledFalseWithOps(path, defaultAtomicFileOps)
+func setFilterEnabled(path string, enabled bool) (string, error) {
+	return setFilterEnabledWithOps(path, enabled, defaultAtomicFileOps)
 }
 
-func setFilterEnabledFalseWithOps(path string, ops atomicFileOps) (backupPath string, err error) {
+func setFilterEnabledWithOps(path string, enabled bool, ops atomicFileOps) (backupPath string, err error) {
 	if strings.TrimSpace(path) == "" {
 		return "", errors.New("empty config path")
 	}
@@ -774,7 +778,7 @@ func setFilterEnabledFalseWithOps(path string, ops atomicFileOps) (backupPath st
 	if err != nil {
 		return "", err
 	}
-	updated := replaceFilterAssignment(original)
+	updated := replaceFilterAssignment(original, enabled)
 	dir, base := filepath.Dir(path), filepath.Base(path)
 
 	if existed {
@@ -803,7 +807,7 @@ func setFilterEnabledFalseWithOps(path string, ops atomicFileOps) (backupPath st
 		return backupPath, restoreFilterConfig(path, backupPath, existed, ops, err)
 	}
 	verified, err := ops.readFile(path)
-	if err != nil || !containsDisabledFilter(verified) {
+	if err != nil || !containsFilterState(verified, enabled) {
 		if err == nil {
 			err = errors.New("filter verification failed")
 		}
@@ -894,10 +898,11 @@ func restoreFilterConfig(path, backupPath string, existed bool, ops atomicFileOp
 	return cause
 }
 
-func replaceFilterAssignment(original []byte) []byte {
+func replaceFilterAssignment(original []byte, enabled bool) []byte {
 	lines := strings.SplitAfter(string(original), "\n")
 	var builder strings.Builder
 	replaced := false
+	assignment := filterInternalTitleTurnsKey + "=" + strconv.FormatBool(enabled)
 	for _, line := range lines {
 		if !isFilterAssignment(line) {
 			builder.WriteString(line)
@@ -913,18 +918,18 @@ func replaceFilterAssignment(original []byte) []byte {
 		} else if strings.HasSuffix(line, "\n") {
 			ending = "\n"
 		}
-		builder.WriteString(filterInternalTitleTurnsKey + "=false" + ending)
+		builder.WriteString(assignment + ending)
 	}
 	if replaced {
 		return []byte(builder.String())
 	}
 	if len(original) == 0 {
-		return []byte(filterInternalTitleTurnsKey + "=false\n")
+		return []byte(assignment + "\n")
 	}
 	if strings.HasSuffix(string(original), "\n") {
-		builder.WriteString(filterInternalTitleTurnsKey + "=false\n")
+		builder.WriteString(assignment + "\n")
 	} else {
-		builder.WriteString("\n" + filterInternalTitleTurnsKey + "=false")
+		builder.WriteString("\n" + assignment)
 	}
 	return []byte(builder.String())
 }
@@ -940,7 +945,7 @@ func isFilterAssignment(line string) bool {
 	return ok && strings.TrimSpace(key) == filterInternalTitleTurnsKey
 }
 
-func containsDisabledFilter(content []byte) bool {
+func containsFilterState(content []byte, wantEnabled bool) bool {
 	values, err := readEnv(bytes.NewReader(content))
 	if err != nil {
 		return false
@@ -950,7 +955,7 @@ func containsDisabledFilter(content []byte) bool {
 		return false
 	}
 	enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
-	return err == nil && !enabled
+	return err == nil && enabled == wantEnabled
 }
 
 func expandHome(path string) (string, error) {

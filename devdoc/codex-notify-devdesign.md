@@ -136,18 +136,19 @@ FILTER_INTERNAL_TITLE_TURNS=true
 判定合同：
 
 1. 分支 A 要求同一条输入包含 `provide a short title for a task`、`shown in the UI to represent the prompt`、`structured title field`、`structured description field`，输出必须是只含非空字符串 `title`、`description` 的 JSON 对象；reason code 为 `internal-title-generation`。
-2. 分支 B 要求同一条输入包含 `current title`、`do not respond`、`structured description field`，输出必须是只含非空字符串 `description` 的 JSON 对象；reason code 为 `internal-title-description-update`。
+2. 分支 B 将同一条输入归一化为小写后匹配 `current title`、`do not respond`、`structured description field`，输出必须是只含非空字符串 `description` 的 JSON 对象；reason code 为 `internal-title-description-update`。归一化只用于三个固定 ASCII 片段的大小写兼容，不放宽空格、标点、缺词、翻译或近义表达；分支 A 仍大小写敏感。
 3. 两分支输出关系为 `DISTINCT`，各自使用独立严格 parser。跨分支输入输出组合不跳过。
 4. A/B 输入同时命中、片段跨 message、JSON 外文本、额外字段、空值、类型错误或解析失败均 fail-open。
 5. 上游没有显式 `purpose` 字段，因此这是高置信启发式；上游漂移时优先关闭过滤并重新取证，不能扩大为模糊匹配。
 
-专用关闭命令：
+专用切换命令：
 
 ```bash
 webhook-ainotify --set-filter-enabled=false --env-file /Users/your-user/path/to/webhook-ainotify.env
+webhook-ainotify --set-filter-enabled=true --env-file /Users/your-user/path/to/webhook-ainotify.env
 ```
 
-它只修改目标键：重复的未注释赋值收敛为唯一 `FILTER_INTERNAL_TITLE_TURNS=false`，其他字节保持原顺序。源文件存在时先建立同目录、exclusive-create、`0600` 的唯一备份；新内容写入同目录唯一临时文件并完成 `Sync`、关闭后，才以 `Rename` 替换。替换前失败保持原文件，替换后验证失败从本轮备份经另一唯一临时文件原子恢复。成功输出固定脱敏文本，备份保留到回归完成后由用户决定清理。
+它们只修改目标键：重复的未注释赋值收敛为唯一 `FILTER_INTERNAL_TITLE_TURNS=true` 或 `false`，其他字节保持原顺序。源文件存在时先建立同目录、exclusive-create、`0600` 的唯一备份；新内容写入同目录唯一临时文件并完成 `Sync`、关闭后，才以 `Rename` 替换。替换前失败保持原文件，替换后验证失败从本轮备份经另一唯一临时文件原子恢复。成功输出固定脱敏文本，备份保留到回归完成后由用户决定清理。两种切换每次调用都会重读配置，无需重启 Codex App。
 
 ### 5. 本机配置文件
 

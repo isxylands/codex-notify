@@ -123,22 +123,28 @@ FILTER_INTERNAL_TITLE_TURNS=true
 过滤规则是高置信启发式，因为上游事件没有显式 `purpose` 字段：
 
 - 标题生成：同一条输入同时包含 `provide a short title for a task`、`shown in the UI to represent the prompt`、`structured title field` 和 `structured description field`，且输出是只含非空字符串 `title`、`description` 的 JSON 对象；跳过原因是 `internal-title-generation`。
-- 标题描述更新：同一条输入同时包含 `current title`、`do not respond` 和 `structured description field`，且输出是只含非空字符串 `description` 的 JSON 对象；跳过原因是 `internal-title-description-update`。
+- 标题描述更新：同一条输入按 ASCII 大小写不敏感方式同时包含 `current title`、`do not respond` 和 `structured description field`，且输出是只含非空字符串 `description` 的 JSON 对象；跳过原因是 `internal-title-description-update`。只忽略这三个固定片段的大小写，不做模糊匹配；标题生成分支仍保持大小写敏感。
 - 两类输入同时命中（无论同一条还是不同条 message）、输入片段跨 message、输入输出跨分支、JSON 多字段或格式异常时均继续发送。两类输出合同是 `DISTINCT`，分别使用严格 parser，不能互换。
 
-如需立即关闭过滤，只使用专用单键命令；不要用会回显或整体覆盖凭据文件的临时 shell 管道：
+过滤开关只使用专用单键命令切换；不要用会回显或整体覆盖凭据文件的临时 shell 管道。立即关闭过滤：
 
 ```bash
 ~/.codex/bin/webhook-ainotify --set-filter-enabled=false
 ```
 
+修复验证通过后重新开启过滤：
+
+```bash
+~/.codex/bin/webhook-ainotify --set-filter-enabled=true
+```
+
 测试或维护其他文件时可显式指定：
 
 ```bash
-webhook-ainotify --set-filter-enabled=false --env-file /Users/your-user/path/to/webhook-ainotify.env
+webhook-ainotify --set-filter-enabled=true --env-file /Users/your-user/path/to/webhook-ainotify.env
 ```
 
-该命令只收敛未注释的 `FILTER_INTERNAL_TITLE_TURNS` 赋值，其他字节保持原顺序；使用同目录唯一 `0600` 临时文件、`Sync` 和 `Rename`，原文件存在时保留唯一短期备份。替换前失败不改变原文件，替换后验证失败会从本轮备份原子恢复；成功只输出固定脱敏结果。备份应保留到回归完成后再由用户决定清理。配置每次调用都会重读，关闭过滤后无需重启 Codex App。
+两个命令都只收敛未注释的 `FILTER_INTERNAL_TITLE_TURNS` 赋值，其他字节保持原顺序；使用同目录唯一 `0600` 临时文件、`Sync` 和 `Rename`，原文件存在时保留唯一短期备份。替换前失败不改变原文件，替换后验证失败会从本轮备份原子恢复；成功只输出固定脱敏结果。备份应保留到回归完成后再由用户决定清理。配置每次调用都会重读，开启或关闭过滤都无需重启 Codex App。
 
 如果钉钉机器人使用“关键词”，建议关键词配置为：
 

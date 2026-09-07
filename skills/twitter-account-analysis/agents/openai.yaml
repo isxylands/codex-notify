@@ -1,0 +1,4 @@
+interface:
+  display_name: "推特账号分析"
+  short_description: "分析推特账号发文频率与时段，按需分析指定主题文本及图片视频内容"
+  default_prompt: "使用 $twitter-account-analysis 分析指定 X 账号近 30 天的发文频率和时段。"

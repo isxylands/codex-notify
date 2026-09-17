@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tibo Codex 帖子"
+  short_description: "查找并识别 Tibo 最新的 Codex 建议与改进讨论"
+  default_prompt: "使用 $tibo-codex-posts 查看 Tibo 最近发布的 Codex 相关帖子。"

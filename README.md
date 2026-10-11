@@ -21,8 +21,6 @@
 
 暂不支持Markdown 富文本、本地持久日志和重试队列。
 
-另提供独立的 [GitLab 人员提交记录只读查询工具](docs/gitlab-readonly-query.md)，通过 REST API 与 Python 批量查询活动、提交和合并请求，用于工作记录核验。
-
 ## 构建
 
 一键构建当前平台，产物默认输出到 `dist/`：

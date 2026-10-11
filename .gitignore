@@ -36,3 +36,6 @@ webhook-ainotify.env
 # .vscode/
 .project
 .DS_Store
+
+# Python 辅助查询工具
+__pycache__/

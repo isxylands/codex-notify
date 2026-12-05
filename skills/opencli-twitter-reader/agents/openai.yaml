@@ -1,0 +1,4 @@
+interface:
+  display_name: "OpenCLI 推文读取"
+  short_description: "用 OpenCLI 安全读取、搜索并保存 X/Twitter 推文"
+  default_prompt: "使用 $opencli-twitter-reader 读取或保存指定的 X/Twitter 推文。"

@@ -16,20 +16,14 @@ description: 使用本机 OpenCLI 查找并识别 Tibo（X 账号 @thsottiaux）
 
 开始前读取已安装的 `opencli-twitter-reader` skill，继承其登录门禁、输入校验、串行读取和敏感信息边界。
 
-OpenCLI browser bridge 连接本机 Chrome 扩展和本地 daemon。在带沙箱的执行环境中，沙箱内运行 `opencli doctor` 可能出现假阴性：即使 Chrome 正在运行且扩展已启用，也会报告：
-
-```text
-[MISSING] Daemon: not running
-[MISSING] Extension: not connected
-[FAIL] Connectivity: failed (Failed to start opencli daemon)
-```
+OpenCLI browser bridge 连接本机 Chrome 扩展和本地 daemon。在带沙箱的执行环境中，沙箱内运行 `opencli doctor` 可能因无法访问本机 daemon 或 loopback 端口而出现假阴性。
 
 为避免每次重复踩坑：
 
 1. 在支持权限分级的环境里，`opencli doctor` 应直接申请在沙箱外/宿主机执行，以便访问本机 daemon、loopback 端口和 Chrome extension；不要先在沙箱内试一次再让用户检查 Chrome。
-2. 若沙箱外 `doctor` 返回 daemon、extension、connectivity 均为 `[OK]`，说明 bridge 正常，继续在同一宿主权限下运行后续 OpenCLI browser 命令。
+2. OpenCLI 2.0.3 的 `doctor` 默认返回 JSON；要求退出码为 0、顶层 `ok=true`，且 `data.daemonRunning`、`data.extensionConnected`、`data.connectivity.ok` 均为 `true`，才说明 bridge 正常。顶层 `ok=true` 本身不代表连接成功。通过后在同一宿主权限下运行后续 OpenCLI browser 命令。
 3. 只有沙箱外 `doctor` 仍失败，才报告真实 bridge 问题并请用户检查当前 Chrome 和扩展；不要把沙箱内失败直接判断为 Chrome 未启动。
-4. `doctor` 通过后运行一次 `opencli twitter whoami -f json`。只有 `logged_in=true` 且能识别当前 X 用户时才搜索；未登录时请用户在当前 Chrome 手动登录，不调用 `login`，不读取 Cookie、token 或 `ct0`。
+4. `doctor` 通过后运行一次 `opencli twitter whoami -f json`。只有退出码为 0、顶层 `ok=true`，且 `data.logged_in=true`、`data.username` 可识别当前 X 用户时才搜索；未登录时请用户在当前 Chrome 手动登录，不调用 `login`，不读取 Cookie、token 或 `ct0`。
 5. 沙箱外权限只用于建立本机 bridge 连接，不扩大 X 业务权限；本 skill 始终只读。
 
 ## 查询主线
@@ -47,7 +41,7 @@ opencli twitter search \
   -f json
 ```
 
-这条查询用于召回，不代表每条命中都属于 Codex 完善建议。检查实际返回条数、作者、正文、`created_at`、URL、`is_retweet` 和 `quoted_tweet`，并只把 `author=thsottiaux` 的本人正文作为主要判定依据。
+这条查询用于召回，不代表每条命中都属于 Codex 完善建议。先检查退出码和顶层 `ok`，再读取 `data` 数组；检查返回条数、作者、正文、`created_at`、URL 和 `quoted_tweet`，并只把 `author=thsottiaux` 的本人正文作为主要判定依据。2.0.3 搜索结果可能包含回复或转发，且不保证提供 `is_retweet`；无法可靠判断关系时标为未知，不把它当作本人原创。
 
 若用户明确要求“最近 N 条推文中有哪些相关帖子”，改用：
 
@@ -55,7 +49,7 @@ opencli twitter search \
 opencli twitter tweets thsottiaux --limit <N> --page-delay 2 -f json
 ```
 
-然后在完整样本中语义筛选；输出过长可能被工具截断时，用相同只读命令改为 `-f csv` 做紧凑回读，不能基于截断输出宣称检查完 N 条。
+先检查退出码和顶层 `ok`，再从 `data` 数组读取推文并在完整样本中语义筛选；输出过长可能被工具截断时，用相同只读命令改为 `-f csv` 做紧凑回读，不能基于截断输出宣称检查完 N 条。
 
 ## 判定规则
 

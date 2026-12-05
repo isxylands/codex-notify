@@ -16,7 +16,7 @@ description: 使用 OpenCLI 分析 X/Twitter 指定账号的发文频率与发�
 
 ## 读取准备
 
-先读取已安装的 `opencli-twitter-reader` skill，复用其输入校验、只读边界和错误处理。执行 `opencli doctor`，通过后仅运行一次 `opencli twitter whoami -f json`；确认 `logged_in=true` 且可识别用户后才能采集。连接失败或未登录时停止，说明实际问题，请用户修复当前 Chrome bridge 或手动登录，不自动重试或换抓取渠道。
+先读取已安装的 `opencli-twitter-reader` skill，复用其输入校验、只读边界和错误处理。执行 `opencli doctor` 并按其 JSON 连接字段判断，通过后仅运行一次 `opencli twitter whoami -f json`；确认 `data.logged_in=true` 且 `data.username` 可识别用户后才能采集。连接失败或未登录时停止，说明实际问题，请用户修复当前 Chrome bridge 或手动登录，不自动重试或换抓取渠道。
 
 参数以当前安装版本帮助为准，按需检查：
 
@@ -38,7 +38,7 @@ opencli twitter collection '<username>' --until '<RFC3339-start>' --limit 1000 -
 
 - `collection --until` 是向过去采集必须到达的时间下界，不是分析窗口上界。采集后仍按选定窗口的 `[start, end)` 过滤，历史窗口尤其需要排除上界之后的推文。
 - `--limit` 是安全上限，触顶是失败，不是完整结果。根据窗口和已知发文量设置合理上限；触顶时报告覆盖缺口，不无限增大上限或重复抓取。
-- 检查返回的 `posts`、`receipt` 和实际关系字段，确认终止原因是到达时间下界还是时间线耗尽，以及是否报错、截断或缺少回复。命令成功、条数较多、最早一条足够旧都不能单独证明采集完整。
+- 先检查退出码和顶层 `ok`，再检查 `data.posts`、`data.receipt` 和实际关系字段，确认终止原因是到达时间下界还是时间线耗尽，以及是否报错、截断或缺少回复。命令成功、条数较多、最早一条足够旧都不能单独证明采集完整。
 - 当前版本没有 `collection` 时，可用 `tweets --limit N --page-delay 2 -f json` 获取近期样本；不能证实时间范围完整时只报告样本统计，不称完整窗口日均。搜索可辅助定位主题，不能作为总发文量分母或完整性的证明。
 - 串行采集；登录失效、限流或 bridge 错误时停止，交代已获取和缺失范围。不要并发绕过限制。
 
